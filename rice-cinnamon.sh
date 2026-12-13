@@ -60,7 +60,7 @@ gsettings set org.cinnamon.muffin background-transition 'none'
 
 # ---------- 2. shell theme (reloaded so CSS changes show at once)
 mkdir -p "$HOME/.themes/DarkShadow/cinnamon"
-cp "$HERE/cinnamon.css" "$HOME/.themes/DarkShadow/cinnamon/cinnamon.css"
+cp "$HERE/.themes/DarkShadow/cinnamon/cinnamon.css" "$HOME/.themes/DarkShadow/cinnamon/cinnamon.css"
 # graphics-safe: load the shell theme once; only force a reload if it is already active
 if [ "$(gsettings get org.cinnamon.theme name)" = "'DarkShadow'" ]; then
   gsettings set org.cinnamon.theme name 'cinnamon'; sleep 2
@@ -150,7 +150,7 @@ printf '/* darkshadow >>> */\nvte-terminal { padding: 10px 12px; }\n/* darkshado
 
 # ---------- 7. rofi launcher + wallpaper picker
 mkdir -p "$HOME/.local/bin"
-install -m 755 "$HERE/rice-walls" "$HOME/.local/bin/rice-walls"
+install -m 755 "$HERE/.local/bin/rice-walls" "$HOME/.local/bin/rice-walls"
 if [ -n "$ZIP" ]; then
   mkdir -p "$HOME/.config/rofi"; cp "$R"/config/rofi/*.rasi "$HOME/.config/rofi/"
   sed -i -e 's/border-radius: 12px;/border-radius: 18px;/' -e 's/width: 500;/width: 620;/' "$HOME/.config/rofi/config.rasi"
