@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Now Playing
+Comment=Control what's playing on your phone or PC
+Exec=/home/YOUR_USER/.local/bin/nowplaying
+Icon=audio-headphones-symbolic
+Categories=AudioVideo;Audio;
+StartupNotify=true

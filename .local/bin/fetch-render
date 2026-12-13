@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Turns a picture into terminal art for `fetch`, once, and caches it (so opening a terminal stays instant).
+# Picture: ~/.config/fetch/image.(png|jpg) if you put one there, otherwise the current wallpaper.
+# Uses chafa if installed (sharper), otherwise a built-in Python renderer.
+set -uo pipefail
+COLS="${FETCH_COLS:-40}"; ROWS="${FETCH_ROWS:-20}"
+OUT="$HOME/.cache/fetch/art.ans"; mkdir -p "$(dirname "$OUT")"
+
+img=""
+for f in "$HOME"/.config/fetch/image.{png,jpg,jpeg,webp}; do [ -f "$f" ] && { img="$f"; break; }; done
+if [ -z "$img" ]; then
+  uri=$(gsettings get org.cinnamon.desktop.background picture-uri | tr -d "'")
+  img=$(python3 -c 'import sys,urllib.parse as u; print(u.unquote(u.urlparse(sys.argv[1]).path))' "$uri")
+fi
+[ -f "$img" ] || { : >"$OUT"; exit 0; }
+
+# square, centred crop (chafa and the fallback both get the same picture)
+sq="$HOME/.cache/fetch/square.png"
+python3 -I - "$img" "$sq" <<'EOF'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+w, h = im.size; s = min(w, h)
+s = int(s * float(__import__("os").environ.get("FETCH_ZOOM", "0.85"))); im.crop(((w - s)//2, (h - s)//2, (w + s)//2, (h + s)//2)).resize((512, 512), Image.LANCZOS).save(sys.argv[2])
+EOF
+
+if command -v chafa >/dev/null; then
+  chafa --format=symbols --symbols=block+border+space+quad+half-wide --colors=full \
+        --work=9 --dither=none --polite=on --size="${COLS}x${ROWS}" --stretch "$sq" >"$OUT" 2>/dev/null
+else
+  python3 -I - "$sq" "$COLS" "$ROWS" >"$OUT" <<'EOF'
+import sys
+from PIL import Image
+cols, rows = int(sys.argv[2]), int(sys.argv[3])
+im = Image.open(sys.argv[1]).convert("RGB").resize((cols, rows * 2))
+px = im.load(); out = []
+for y in range(0, rows * 2, 2):
+    line = ""
+    for x in range(cols):
+        t, b = px[x, y], px[x, y + 1]
+        line += "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm▀" % (t + b)
+    out.append(line + "\x1b[0m")
+print("\n".join(out))
+EOF
+fi

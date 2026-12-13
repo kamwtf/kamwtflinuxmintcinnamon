@@ -1,0 +1,1293 @@
+#!/usr/bin/env python3
+"""Now Playing: a BitChord-style controller for whatever is playing (your phone through
+KDE Connect, Firefox, Spotify... any MPRIS player).
+
+  nowplaying          open, or close if already open. Esc also closes.
+  nowplaying --quit   close it
+
+Layout follows BitChord's now-playing screen: the cover edge to edge at the top, melting into a
+smeared, blurred copy of itself; big title; Apple-style transport; volume; the device underneath.
+
+Looks (round button next to the title, or T; remembered):
+  glass    smeared cover, see-through   (default)
+  artwork  smeared cover, solid
+  clear    plain see-through glass under the cover
+Opens and closes like a Cinnamon panel menu (fade + 12 px slide, 150 ms; off when Effects >
+menus is off), and like one, clicking anywhere else closes it; songs and looks cross-fade; long titles scroll on hover.
+Low RAM: image work runs in a short-lived helper process, so the popup never loads PIL itself.
+Closed = not running at all.
+"""
+import os, time
+
+
+def _launched_at():
+    """When this process was started (about when the launcher was clicked), in boot-clock seconds.
+    Read from the kernel, so a slow Python start-up doesn't make the click look later than it was."""
+    try:
+        with open("/proc/self/stat") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[19]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+LAUNCHED = _launched_at()
+
+import ctypes, hashlib, json, re, sys
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gtk, Gdk, Gio, GLib, GdkPixbuf
+import cairo
+
+APP_ID = "local.darkshadow.NowPlaying"
+CACHE = os.path.expanduser("~/.cache/nowplaying")
+CONF = os.path.expanduser("~/.config/nowplaying")
+os.makedirs(CACHE, exist_ok=True); os.makedirs(CONF, exist_ok=True)
+W = 360                     # card width; the cover is W x W
+BG_H = 680                  # backdrop height (taller than the card)
+RADIUS = 24
+FADE_MS = 650               # song / look cross-fade
+TEXT_WAIT_MS = 1500         # on a song change, hold the new title this long for its cover so both fade together
+MENU_MS, MENU_OFFSET = 150, 12   # Cinnamon's panel-menu open/close: time (ms) and slide (px)
+CLICK_GRACE = 0.15          # a click this soon after the window appeared was made before you could see it
+MPRIS = "org.mpris.MediaPlayer2"
+PLAYER = "org.mpris.MediaPlayer2.Player"
+KDEC = "org.kde.kdeconnect"
+KREMOTE = "org.kde.kdeconnect.device.mprisremote"
+THEMES = ["glass", "artwork", "clear"]
+THEME_ICON = {"glass": "weather-clear-night-symbolic", "artwork": "image-x-generic-symbolic",
+              "clear": "view-reveal-symbolic"}
+FONT = '"Google Sans Flex", "DM Sans", sans-serif'
+
+CSS = ("""
+#np-card { border-radius: %(r)dpx; border: 1px solid rgba(255,255,255,0.14); background: none; }
+#np-grab { min-width: 38px; min-height: 5px; border-radius: 99px; background-color: rgba(255,255,255,0.55); }
+#np-source { font-family: %(f)s; font-weight: 600; font-size: 9pt; color: rgba(255,255,255,0.92);
+             text-shadow: 0 1px 4px rgba(0,0,0,0.70); }
+#np-title  { font-family: %(f)s; font-weight: 700; font-size: 17pt; color: #ffffff; text-shadow: 0 1px 6px rgba(0,0,0,0.30); }
+#np-artist { font-family: %(f)s; font-weight: 500; font-size: 14pt; color: rgba(255,255,255,0.72); }
+#np-time   { font-family: %(f)s; font-weight: 500; font-size: 9pt; color: rgba(255,255,255,0.80); }
+#np-device { font-family: %(f)s; font-weight: 500; font-size: 9pt; color: rgba(255,255,255,0.55); }
+.np-btn { background: none; border: none; box-shadow: none; outline: none; padding: 6px; min-width: 0; min-height: 0;
+          border-radius: 1000px; transition: all 0.3s cubic-bezier(0.215,0.61,0.355,1); }
+.np-btn:hover  { background-color: rgba(255,255,255,0.10); }
+.np-btn:active { background-color: rgba(255,255,255,0.20); }
+.np-btn image  { color: #ffffff; -gtk-icon-shadow: 0 1px 4px rgba(0,0,0,0.25); }
+.np-circle { min-width: 34px; min-height: 34px; padding: 0; background-color: rgba(255,255,255,0.12);
+             border: 1px solid rgba(255,255,255,0.28); }
+.np-circle:hover { background-color: rgba(255,255,255,0.22); }
+.np-vol image { color: rgba(255,255,255,0.80); }
+scale { padding: 8px 0; }
+scale trough { min-height: 7px; border-radius: 1000px; background-color: rgba(255,255,255,0.28); border: none;
+               transition: min-height 0.3s cubic-bezier(0.215,0.61,0.355,1); }
+scale:hover trough { min-height: 10px; }
+scale highlight { border-radius: 1000px; background-color: #ffffff; border: none; }
+scale slider { min-width: 0; min-height: 0; margin: 0; background: none; border: none; box-shadow: none; }
+#np-volume trough { min-height: 6px; }
+#np-volume:hover trough { min-height: 8px; }
+#np-volume highlight { background-color: rgba(255,255,255,0.85); }
+""" % {"f": FONT, "r": RADIUS}).encode()
+
+# Helper, run as a separate short-lived process so the popup itself never loads PIL, urllib or SSL.
+# argv: cache dir, width, backdrop height, then  file PATH | url URL | lookup TITLE ARTIST.
+# Prints JSON {front, back, accent}, or nothing when there is no picture.
+ART_WORKER = r'''
+import sys, os, re, json, time, hashlib, colorsys, urllib.parse, urllib.request
+CACHE, W, BH = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+WORKER_SRC = open('/proc/self/cmdline', 'rb').read().split(b'\0')[3].decode()
+cache = CACHE
+
+
+def norm(x):
+    return re.sub(r"[\W_]", "", (x or "").lower())
+
+
+# ---- covers from the phone's own music files (KDE Connect's file browsing, read-only) ----------
+AUDIO = (".mp3", ".flac", ".m4a", ".opus", ".ogg", ".wav", ".aac")
+SKIP_DIRS = {"Android", "DCIM", "Pictures", "Movies", "Recordings", "Notifications", "Ringtones", "Alarms"}
+
+
+def kdc(dev, method, timeout=15):
+    import subprocess
+    try:
+        return subprocess.run(["gdbus", "call", "--session", "-d", "org.kde.kdeconnect", "-o",
+                               "/modules/kdeconnect/devices/%s/sftp" % dev, "-m",
+                               "org.kde.kdeconnect.device.sftp." + method],
+                              capture_output=True, text=True, timeout=timeout).stdout
+    except Exception:
+        return ""
+
+
+def phone_root(dev):
+    """Mount the phone's storage (if needed) and return its internal storage folder."""
+    if "true" not in kdc(dev, "isMounted", 5) and "true" not in kdc(dev, "mountAndWait", 20):
+        return None
+    m = re.search(r"'(/[^']+)': <'Internal", kdc(dev, "getDirectories", 5))
+    root = m.group(1) if m else None
+    return root if root and os.path.isdir(root) else None
+
+
+def safe_listdir(d):
+    try: return os.listdir(d)
+    except OSError: return []
+
+
+def build_index(dev):
+    """List every song on the phone (about 45 s over Wi-Fi), saved as paths relative to storage."""
+    idx = os.path.join(CACHE, "phone-%s.index" % dev)
+    lock = idx + ".lock"
+    if os.path.exists(lock) and time.time() - os.path.getmtime(lock) < 600: return
+    open(lock, "w").close()
+    try:
+        root = phone_root(dev)
+        if not root: return
+        out = []
+        for d, subs, files in os.walk(root):
+            rel = os.path.relpath(d, root)
+            if rel == ".": subs[:] = [s for s in subs if s not in SKIP_DIRS and not s.startswith(".")]
+            for f in files:
+                if f.lower().endswith(AUDIO) or f.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                    out.append(os.path.normpath(os.path.join(rel, f)))
+        open(idx + ".tmp", "w").write("\n".join(out)); os.replace(idx + ".tmp", idx)
+        for f in os.listdir(CACHE):
+            if f.startswith("phone-") and f.endswith(".none"): os.remove(os.path.join(CACHE, f))
+    finally:
+        os.remove(lock)
+
+
+def rebuild_later(dev):
+    """Refresh the song list in a separate background process (this helper doesn't wait)."""
+    import subprocess
+    subprocess.Popen([sys.executable, "-I", "-c", WORKER_SRC, CACHE, "0", "0", "index", dev],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def raw_id3_pictures(path):
+    """Pictures read straight from the ID3 tag. Some phone tag editors write album-art frames
+    that are slightly off (e.g. UTF-16 text marked as UTF-8, a PNG labelled JPEG) and mutagen
+    drops those; this keeps any frame that clearly holds an image. Returns [(type, bytes)]."""
+    try:
+        with open(path, "rb") as f:
+            h = f.read(10)
+            if h[:3] != b"ID3": return []
+            ss = lambda b: (b[0] << 21) | (b[1] << 14) | (b[2] << 7) | b[3]
+            tag = f.read(ss(h[6:10]))
+    except OSError:
+        return []
+    ver, pics, i = h[3], [], 0
+    while i + 10 <= len(tag) and tag[i] != 0:
+        fid = tag[i:i + 4]
+        size = ss(tag[i + 4:i + 8]) if ver == 4 else int.from_bytes(tag[i + 4:i + 8], "big")
+        if size <= 0 or i + 10 + size > len(tag):                    # v2.4 written with v2.3 sizes
+            size = int.from_bytes(tag[i + 4:i + 8], "big")
+            if size <= 0 or i + 10 + size > len(tag): break
+        body = tag[i + 10:i + 10 + size]
+        if fid == b"APIC":
+            m0 = body.find(b"\0", 1)
+            ptype = body[m0 + 1] if 0 < m0 < len(body) - 1 else 3
+            for sig in (b"\xff\xd8\xff", b"\x89PNG"):
+                k = body.find(sig)
+                if 0 <= k < 300: pics.append((ptype, body[k:])); break
+        i += 10 + size
+    return pics
+
+
+def picture_side(data):
+    """Shorter side of an image in pixels (reads only its header); 0 if it isn't a readable image."""
+    try:
+        import io
+        from PIL import Image
+        return min(Image.open(io.BytesIO(data)).size)
+    except Exception:
+        return 0
+
+
+def embedded_art(path):
+    import mutagen
+    try:
+        m = mutagen.File(path)
+    except Exception:
+        return None, None, None
+    if m is None: return None, None, None
+    t = m.tags
+    pics, title, artist = [], None, None                             # pics: [(picture type, bytes)]
+    if t is not None and hasattr(t, "getall"):                       # MP3 (ID3)
+        pics = [(int(p.type), p.data) for p in t.getall("APIC")]
+        title, artist = t.get("TIT2"), t.get("TPE1")
+        title, artist = title and str(title), artist and str(artist)
+    elif t is not None:
+        get = lambda k: (t.get(k) or [None])[0] if hasattr(t, "get") else None
+        title, artist = get("title") or get("\xa9nam"), get("artist") or get("\xa9ART")
+        if hasattr(m, "pictures"): pics = [(int(p.type), p.data) for p in m.pictures]   # FLAC
+        elif "covr" in t: pics = [(3, bytes(c)) for c in t["covr"]]                     # M4A
+        elif "metadata_block_picture" in t:                                             # OGG / Opus
+            import base64
+            from mutagen.flac import Picture
+            pics = [(int(q.type), q.data) for q in (Picture(base64.b64decode(b)) for b in t["metadata_block_picture"])]
+    if not pics and path.lower().endswith(".mp3"):
+        pics = raw_id3_pictures(path)
+    # Skip tiny thumbnails by their size in pixels, not bytes: a plain one-colour cover (e.g. Ichiko
+    # Aoba's 月の丘) is a real cover but compresses to a couple of KB.
+    pics = [p for p in pics if picture_side(p[1]) >= 200]
+    front = [p for p in pics if p[0] == 3] or pics                   # the "front cover" if marked
+    return (max(front, key=lambda p: len(p[1]))[1] if front else None), title, artist
+
+
+def phone_cover(title, artist, dev):
+    """The cover of the phone's own file for this song: built into the file, else an image in
+    the song's folder. None if the song isn't stored on the phone (e.g. streamed)."""
+    key = hashlib.sha1((dev + "|" + title + "|" + artist).lower().encode()).hexdigest()[:16]
+    out = os.path.join(CACHE, "phone-" + key + ".jpg")
+    miss = out + ".none"
+    if os.path.exists(out): return out
+    if os.path.exists(miss) and time.time() - os.path.getmtime(miss) < 3600: return None
+    idx = os.path.join(CACHE, "phone-%s.index" % dev)
+    if not os.path.exists(idx):
+        rebuild_later(dev); return None                              # first time: list songs in the background
+    age = time.time() - os.path.getmtime(idx)
+    if age > 86400: rebuild_later(dev)
+    clean = lambda t: re.sub(r"\(.*?\)|\[.*?\]|feat\..*|ft\..*", "", t or "")
+    t0 = norm(clean(title))
+    names = [norm(n) for n in re.split(r",|&| x | and |feat\.|/|;", artist.lower()) if norm(n)]
+    if len(t0) < 2: return None
+    files = open(idx).read().split("\n")
+    match = lambda fs: sorted((f for f in fs if f.lower().endswith(AUDIO) and
+                               t0 in norm(os.path.splitext(os.path.basename(f))[0])),
+                              key=lambda f: len(os.path.basename(f)))  # closest names first
+    cands = match(files)
+    root = None
+    if not cands:
+        # Not in the list: maybe just downloaded. Re-list Download and Music by name (well under a
+        # second, at most every 2 minutes) and add anything new to the list.
+        root = phone_root(dev)
+        if not root: return None
+        known, new = set(files), []
+        stamp = idx + ".quick"
+        recent = os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 120
+        open(stamp, "w").close()
+        for d in ([] if recent else ["Download", "Music"]):
+            for f in safe_listdir(os.path.join(root, d)):
+                rel = d + "/" + f
+                if rel not in known and f.lower().endswith(AUDIO): new.append(rel)
+        if new:
+            files += new
+            open(idx, "a").write("\n" + "\n".join(new))
+            cands = match(new)
+        if not cands:
+            if age > 3600: rebuild_later(dev)                        # elsewhere on the phone? full refresh
+            open(miss, "w").close(); return None
+    root = root or phone_root(dev)
+    if not root: return None
+    for f in cands[:6]:
+        if not os.path.exists(os.path.join(root, f)): continue      # deleted/renamed since the list was made
+        pic, tt, ta = embedded_art(os.path.join(root, f))
+        tn, an = norm(clean(tt)), norm(ta)
+        title_ok = (tn == t0 or tn.startswith(t0) or t0.startswith(tn)) if tn else True
+        artist_ok = (not names or not an or any(n in an or an in n for n in names)
+                     or any(n in norm(f) for n in names))
+        if not (title_ok and artist_ok): continue
+        if not pic:                                                  # no built-in cover: look in its folder
+            d = os.path.dirname(f)
+            imgs = [x for x in files if os.path.dirname(x) == d and x.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))]
+            named = [x for x in imgs if re.search(r"cover|folder|front|album|artwork", os.path.basename(x), re.I)]
+            # only in an album's own folder: not Download/the top level, and not a big mixed folder
+            album_dir = d.split("/")[0] not in ("", "Download") and \
+                sum(1 for x in files if os.path.dirname(x) == d and x.lower().endswith(AUDIO)) <= 40
+            pick = (named[0] if named else imgs[0] if len(imgs) == 1 else None) if album_dir else None
+            if pick:
+                try: pic = open(os.path.join(root, pick), "rb").read()
+                except OSError: pic = None
+        if pic:
+            open(out, "wb").write(pic); return out
+        break                                                        # right song, but it has no cover
+    open(miss, "w").close()
+    return None
+
+
+def find_cover(title, artist):
+    # Players that send no artwork (phones over KDE Connect): look the song up. Apple's iTunes
+    # search, then Deezer, then YouTube. Only the title and artist are sent; cached per song.
+    if not title: return None
+    key = hashlib.sha1((title + "|" + artist).lower().encode()).hexdigest()[:16]
+    path = os.path.join(CACHE, "cover-" + key + ".jpg")
+    miss = path + ".none"
+    if os.path.exists(path): return path
+    if os.path.exists(miss) and time.time() - os.path.getmtime(miss) < 86400: return None
+    artist1 = re.split(r",|&| x |feat\.", artist)[0].strip()
+    clean = lambda t: re.sub(r"\(.*?\)|\[.*?\]|feat\..*|ft\..*", "", t or "")
+    t0 = norm(clean(title))
+    names = [norm(n) for n in re.split(r",|&| x | and |feat\.", artist.lower()) if norm(n)]
+    q = urllib.parse.quote((clean(title) + " " + artist1).strip())
+
+    def get(u):
+        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 nowplaying"})
+        return urllib.request.urlopen(req, timeout=6).read()
+
+    def same(rt, ra):
+        rt, ra = norm(clean(rt)), norm(ra)
+        title_ok = rt and t0 and (rt == t0 or rt.startswith(t0) or t0.startswith(rt))
+        artist_ok = not names or any(n == ra or (len(n) > 2 and (n in ra or ra in n)) for n in names)
+        return title_ok and artist_ok
+
+    art = None
+    try:
+        for r in json.loads(get("https://itunes.apple.com/search?entity=song&limit=15&term=" + q))["results"]:
+            if same(r.get("trackName"), r.get("artistName")):
+                art = r["artworkUrl100"].replace("100x100bb", "600x600bb"); break
+    except Exception:
+        pass
+    if not art:
+        try:
+            for r in json.loads(get("https://api.deezer.com/search?limit=15&q=" + q))["data"]:
+                if same(r.get("title"), r.get("artist", {}).get("name")):
+                    art = r["album"].get("cover_xl") or r["album"].get("cover_big"); break
+        except Exception:
+            pass
+    if not art:
+        try:
+            html = get("https://www.youtube.com/results?search_query=" +
+                       urllib.parse.quote(title + " " + artist1)).decode("utf-8", "ignore")
+            for vid, vt in re.findall(r'"videoId":"([\w-]{11})".{0,1500}?"title":\{"runs":\[\{"text":"(.*?)"', html)[:8]:
+                if t0 and t0 in norm(vt):
+                    for size in ("maxresdefault", "hqdefault"):
+                        try:
+                            data = get("https://i.ytimg.com/vi/%s/%s.jpg" % (vid, size))
+                            if len(data) > 5000:
+                                open(path, "wb").write(data); return path
+                        except Exception:
+                            pass
+                    break
+        except Exception:
+            pass
+    if not art:
+        open(miss, "w").close(); return None
+    open(path, "wb").write(get(art))
+    return path
+
+
+def process(src):
+    from PIL import Image, ImageFilter, ImageEnhance
+    key = hashlib.sha1(open(src, "rb").read()).hexdigest()[:16] + "-v5"
+    front, back, meta = [os.path.join(cache, key + s) for s in ("-front.png", "-back.png", ".json")]
+    if os.path.exists(meta) and os.path.exists(front) and os.path.exists(back):
+        return open(meta).read()
+    im = Image.open(src).convert("RGB")
+    bbox = im.convert("L").point(lambda v: 255 if v > 18 else 0).getbbox()      # trim video black bars
+    if bbox and (bbox[2]-bbox[0]) > im.width*0.3 and (bbox[3]-bbox[1]) > im.height*0.3:
+        im = im.crop(bbox)
+    w, h = im.size; s = min(w, h)
+    im = im.crop(((w-s)//2, (h-s)//2, (w+s)//2, (h+s)//2)).resize((W, W), Image.LANCZOS)
+    # front: the cover, fading out over its lower part (like BitChord's now-playing screen)
+    mask = Image.new("L", (1, W))
+    for y in range(W):
+        t = (y - W*0.50) / (W*0.42)
+        mask.putpixel((0, y), int(255 * (1 - max(0.0, min(1.0, t)) ** 1.6)))
+    fr = im.convert("RGBA"); fr.putalpha(mask.resize((W, W))); fr.save(front)
+    # back: the lower cover stretched down and blurred into colour streaks
+    strip = im.crop((0, int(W*0.55), W, W)).resize((W, BH), Image.BICUBIC)
+    full = Image.new("RGB", (W, BH)); full.paste(im.resize((W, int(W*0.9))), (0, 0))
+    full.paste(strip.crop((0, int(W*0.55), W, BH)), (0, int(W*0.55)))
+    full = full.resize((W//6, BH//6)).filter(ImageFilter.GaussianBlur(5)).resize((W, BH), Image.BICUBIC)
+    full = full.filter(ImageFilter.GaussianBlur(14))
+    ImageEnhance.Brightness(ImageEnhance.Color(full).enhance(1.25)).enhance(0.80).save(back)
+    # accent: the most vivid common colour, made readable (used for the remaining time)
+    small = im.resize((40, 40)).quantize(8).convert("RGB")
+    best, score = (226, 226, 226), 0
+    for n, c in small.getcolors(1600):
+        hh, l, ss = colorsys.rgb_to_hls(*(v/255 for v in c))
+        sc = n * ss * (1 - abs(l - 0.5))
+        if ss > 0.25 and sc > score: best, score = c, sc
+    hh, l, ss = colorsys.rgb_to_hls(*(v/255 for v in best))
+    r, g, b = colorsys.hls_to_rgb(hh, 0.62, min(1.0, ss * 1.1)) if score else (0.89, 0.89, 0.89)
+    out = json.dumps({"front": front, "back": back, "accent": "#%02x%02x%02x" % (int(r*255), int(g*255), int(b*255))})
+    open(meta, "w").write(out); return out
+
+
+kind, arg = sys.argv[4], sys.argv[5]
+path = None
+if kind == "index":
+    build_index(arg); sys.exit()
+if kind == "lookup":
+    dev = sys.argv[7] if len(sys.argv) > 7 else ""
+    path = (dev and phone_cover(arg, sys.argv[6], dev)) or find_cover(arg, sys.argv[6])
+elif kind == "file":
+    path = arg
+elif kind == "data":
+    import base64
+    path = os.path.join(CACHE, hashlib.sha1(arg.encode()).hexdigest()[:16] + ".img")
+    if not os.path.exists(path): open(path, "wb").write(base64.b64decode(arg.split(",", 1)[1]))
+elif kind == "url":
+    path = os.path.join(CACHE, hashlib.sha1(arg.encode()).hexdigest()[:16] + ".img")
+    if not os.path.exists(path):
+        req = urllib.request.Request(arg, headers={"User-Agent": "nowplaying"})
+        open(path, "wb").write(urllib.request.urlopen(req, timeout=8).read())
+if path and os.path.exists(path):
+    print(process(path))
+sys.stdout.flush()
+
+
+def prune():
+    """Once a day: delete cached covers not used for 30 days (phone song lists are kept)."""
+    stamp = os.path.join(CACHE, ".pruned")
+    if os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 86400: return
+    open(stamp, "w").close()
+    old = time.time() - 30 * 86400
+    for f in os.listdir(CACHE):
+        p = os.path.join(CACHE, f)
+        if f.startswith(".") or ".index" in f or f == "last.json" or not os.path.isfile(p): continue
+        try:
+            st = os.stat(p)
+            if max(st.st_atime, st.st_mtime) < old: os.remove(p)
+        except OSError:
+            pass
+
+
+try: prune()
+except OSError: pass
+'''
+
+
+try:
+    _libc = ctypes.CDLL("libc.so.6")
+except OSError:
+    _libc = None
+
+
+def trim():
+    """Give freed memory back to the system (glibc keeps it otherwise)."""
+    if _libc: _libc.malloc_trim(0)
+    return False
+
+
+JP = r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff66-\uff9f]"     # kana and kanji
+
+
+def jp_title(t):
+    """YouTube Music writes Japanese songs as "ねぇ - Ne" (original - translation). Keep the
+    Japanese: drop a trailing " - …" part when the title has Japanese and that part has none."""
+    m = re.match(r"^(.*?" + JP + r".*?)\s+[-–—]\s+([^\u3040-\u30ff\u3400-\u9fff]+)$", t or "")
+    return m.group(1).strip() if m else t
+
+
+def art_memo(url):
+    """Where the finished cover for a song (its artUrl, or its title+artist lookup) is noted."""
+    return os.path.join(CACHE, "url-" + hashlib.sha1(url.encode()).hexdigest()[:16] + ".json")
+
+
+def ease_in_out(t): return 4 * t ** 3 if t < .5 else 1 - (-2 * t + 2) ** 3 / 2
+
+
+def rounded_rect(cr, w, h, r):
+    cr.new_sub_path()
+    for x, y, a in ((w - r, r, -90), (w - r, h - r, 0), (r, h - r, 90), (r, r, 180)):
+        cr.arc(x, y, r, a * 3.14159265 / 180, (a + 90) * 3.14159265 / 180)
+    cr.close_path()
+
+
+class Marquee(Gtk.EventBox):
+    """One-line label: "…" normally, scrolls to show the rest while hovered."""
+    SPEED, PAUSE = 38, 1.0
+
+    def __init__(self, name):
+        super().__init__(visible_window=False)
+        self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.label = Gtk.Label(name=name, xalign=0, ellipsize=3, max_width_chars=1)
+        self.sw = Gtk.ScrolledWindow(hexpand=True)
+        self.sw.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
+        self.sw.set_propagate_natural_height(True)
+        self.sw.add(self.label); self.add(self.sw)
+        self.anim = 0
+        self.connect("enter-notify-event", self.on_enter)
+        self.connect("leave-notify-event", lambda w, e: e.detail != Gdk.NotifyType.INFERIOR and self.stop())
+
+    def set_text(self, t): self.label.set_text(t); self.stop()
+    def get_text(self): return self.label.get_text()
+
+    def on_enter(self, *a):
+        if not self.anim:
+            self.label.set_ellipsize(0); self.t0 = time.monotonic()
+            self.anim = GLib.timeout_add(16, self.step)
+        return False
+
+    def stop(self):
+        if self.anim: GLib.source_remove(self.anim); self.anim = 0
+        self.sw.get_hadjustment().set_value(0); self.label.set_ellipsize(3)
+        return False
+
+    def step(self):
+        adj = self.sw.get_hadjustment()
+        extra = adj.get_upper() - adj.get_page_size()
+        if extra <= 1: return True
+        run = extra / self.SPEED
+        t = (time.monotonic() - self.t0) % (2 * self.PAUSE + run)
+        adj.set_value(0 if t < self.PAUSE else min(extra, (t - self.PAUSE) * self.SPEED))
+        return True
+
+
+class NowPlaying(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.win = None
+        self.player = self.owner = None
+        self.kdev = None
+        self.ksub = []
+        self.length = 0
+        self.pos_base, self.pos_time = 0, time.monotonic()
+        self.last_raw = None
+        self.playing = False
+        self.track_id = "/org/mpris/MediaPlayer2/TrackList/NoTrack"
+        self.track_key = None
+        self.art_url = None
+        self.art = None                     # {"front", "back", "accent"}
+        self.dragging = False
+        self.vol_lock = False
+        self.tick_id = self.fade_id = self.choose_id = self.vol_timer = 0
+        self.vol_want = self.vol_sent = None
+        self.look_old = self.look_new = ("clear", None, None)
+        self.fade, self.fade_start = 1.0, time.monotonic()
+        self.closing = False
+        self.anim_id, self.shown, self.anim_base, self.wait_paint = 0, 0.0, (0, 0), False
+        self.shown_at = None                # boot-clock time the window went on screen
+        self.bus = None
+        self.filled = False                 # first song text shown yet?
+        self.refresh_id = self.text_wait = 0
+        self.pending_text = None
+        self.sync_n = 0
+        try:
+            self.theme = open(os.path.join(CONF, "theme")).read().strip()
+        except OSError:
+            self.theme = "glass"
+        if self.theme not in THEMES: self.theme = "glass"
+
+    # ================================================================ window + animation
+    def do_command_line(self, cmd):
+        """Every launch (panel click, Super+A, ...) lands here, in the one running copy."""
+        args = cmd.get_arguments()[1:]
+        launched = next((float(a.split("=", 1)[1]) for a in args if a.startswith("--launched-at=")), None)
+        if self.win is None and "--quit" not in args:
+            if self.click_closed_it(launched):
+                self.quit(); return 0
+            self.open(); return 0            # GTK ends the launcher's busy cursor when the window shows
+        # Every other launch shows no new window, so end its busy cursor here.
+        pd = cmd.get_platform_data()
+        sid = (pd.unpack() if pd is not None else {}).get("desktop-startup-id")
+        if sid: Gdk.notify_startup_complete_with_id(sid)
+        if "--quit" in args:
+            self.close(); return 0
+        if self.closing:                     # clicked while it was sliding away: bring it back
+            if not self.click_closed_it(launched):
+                self.closing = False; self.animate(1.0)
+            return 0
+        # A click made before the window was on screen was another "open" (Python was still starting
+        # up, so it looked like nothing happened). Don't let it close the window it was waiting for.
+        if self.shown_at is None or (launched is not None and launched < self.shown_at + CLICK_GRACE):
+            return 0
+        self.close()
+        return 0
+
+    def build(self):
+        prov = Gtk.CssProvider(); prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, 600)
+        self.acc_css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self.acc_css, 700)
+
+        w = Gtk.ApplicationWindow(application=self, title="Now Playing")
+        w.set_size_request(W, -1); w.set_resizable(False)
+        w.set_decorated(False); w.set_keep_above(True)
+        w.set_skip_taskbar_hint(True); w.set_skip_pager_hint(True)
+        # A popup, not an app window: Cinnamon puts no window effect on utility windows, so the only
+        # animation is our own panel-menu one (see animate).
+        w.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+        screen = w.get_screen(); vis = screen.get_rgba_visual()
+        if vis and screen.is_composited():
+            w.set_visual(vis); w.set_app_paintable(True)
+            w.connect("draw", self.clear_bg)
+        disp = Gdk.Display.get_default()
+        geo = (disp.get_primary_monitor() or disp.get_monitor(0)).get_workarea()
+        self.home = (geo.x + geo.width - W - 14, geo.y + 10)
+        w.connect("delete-event", lambda *a: self.close() or True)
+        w.connect("key-press-event", self.on_key)
+        w.connect("focus-out-event", self.on_focus_out)
+
+        root = Gtk.EventBox(); root.set_visible_window(False)
+        root.connect("button-press-event",
+                     lambda wid, e: e.button == 1 and w.begin_move_drag(e.button, int(e.x_root), int(e.y_root), e.time))
+        self.card = Gtk.Box(name="np-card", orientation=Gtk.Orientation.VERTICAL)
+        self.card.connect("draw", self.draw_card)
+        root.add(self.card); w.add(root)
+
+        # top: grabber + "Playing from …" over the cover
+        top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=10)
+        grab = Gtk.Box(name="np-grab", halign=Gtk.Align.CENTER)
+        self.src = Gtk.Label(name="np-source", ellipsize=3, max_width_chars=1, margin_start=60, margin_end=60)
+        top.pack_start(grab, False, False, 0); top.pack_start(self.src, False, False, 0)
+        self.card.pack_start(top, False, False, 0)
+
+        # spacer: the title sits where the cover melts into the backdrop
+        spacer = Gtk.Box(); spacer.set_size_request(-1, int(W * 0.70)); self.card.pack_start(spacer, False, False, 0)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_start=24, margin_end=24, margin_bottom=14)
+        self.card.pack_start(body, True, True, 0)
+
+        row = Gtk.Box(spacing=12)
+        self.text_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
+                                    transition_duration=FADE_MS - 100, hexpand=True)
+        self.texts = []
+        for i in range(2):
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            t, a = Marquee("np-title"), Marquee("np-artist")
+            v.pack_start(t, False, False, 0); v.pack_start(a, False, False, 0)
+            v.show_all(); self.text_stack.add_named(v, str(i)); self.texts.append((t, a))
+        self.slot = 0
+        self.b_theme = self.button(THEME_ICON[self.theme], 15, self.next_theme, "np-circle")
+        self.b_theme.set_valign(Gtk.Align.CENTER)
+        self.b_theme.set_tooltip_text("Look: " + self.theme + "  (T)")
+        row.pack_start(self.text_stack, True, True, 0); row.pack_end(self.b_theme, False, False, 0)
+        body.pack_start(row, False, False, 0)
+
+        self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.001)
+        self.scale.set_draw_value(False); self.scale.set_margin_top(14)
+        self.scale.connect("button-press-event", self.on_drag_start)
+        self.scale.connect("button-release-event", self.on_seek)
+        self.scale.connect("value-changed", lambda s: self.dragging and self.show_times(s.get_value() * self.length))
+        body.pack_start(self.scale, False, False, 0)
+        times = Gtk.Box(); self.t_pos = Gtk.Label(name="np-time"); self.t_len = Gtk.Label(name="np-time")
+        self.t_len.get_style_context().add_class("np-remaining")
+        times.pack_start(self.t_pos, False, False, 0); times.pack_end(self.t_len, False, False, 0)
+        body.pack_start(times, False, False, 0)
+
+        ctl = Gtk.Box(spacing=40, halign=Gtk.Align.CENTER, margin_top=14, margin_bottom=10)
+        self.b_prev = self.button("media-seek-backward-symbolic", 30, lambda *a: self.call("Previous"))
+        self.b_play = self.button("media-playback-start-symbolic", 40, lambda *a: self.toggle_play())
+        self.b_next = self.button("media-seek-forward-symbolic", 30, lambda *a: self.call("Next"))
+        for b in (self.b_prev, self.b_play, self.b_next): ctl.pack_start(b, False, False, 0)
+        body.pack_start(ctl, False, False, 0)
+
+        vol = self.vol_row = Gtk.Box(spacing=10, no_show_all=True)
+        lo = Gtk.Image.new_from_pixbuf(self.icon_pb("audio-volume-low-symbolic", 14, 0.8))
+        hi = Gtk.Image.new_from_pixbuf(self.icon_pb("audio-volume-high-symbolic", 14, 0.8))
+        for im in (lo, hi): im.get_style_context().add_class("np-vol")
+        lob, hib = Gtk.EventBox(visible_window=False), Gtk.EventBox(visible_window=False)
+        lob.add(lo); hib.add(hi); lob.get_style_context().add_class("np-vol"); hib.get_style_context().add_class("np-vol")
+        self.vscale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self.vscale.set_name("np-volume"); self.vscale.set_draw_value(False); self.vscale.set_hexpand(True)
+        self.vscale.connect("value-changed", self.on_volume)
+        self.vol_drag = False                                   # don't let player updates fight a drag
+        self.vscale.connect("button-press-event", lambda *a: setattr(self, "vol_drag", True))
+        self.vscale.connect("button-release-event", lambda *a: setattr(self, "vol_drag", False))
+        vol.pack_start(lob, False, False, 0); vol.pack_start(self.vscale, True, True, 0); vol.pack_start(hib, False, False, 0)
+        body.pack_start(vol, False, False, 0)
+
+        self.device = Gtk.Label(name="np-device", margin_top=10)
+        body.pack_start(self.device, False, False, 0)
+
+        self.win = w
+
+    def open(self):
+        """Put the popup up straight away with the last song it showed, slide it in like a Cinnamon
+        panel menu, and only then talk to the players (that can take a second or more when the phone
+        is slow to answer, and would stall the slide)."""
+        self.build()
+        self.show_last()
+        w = self.win
+        self.anim_base = self.home
+        self.set_shown(0.0)
+        w.connect("map-event", self.on_mapped)
+        w.show_all()
+        w.present()
+
+    def on_mapped(self, w, e):
+        self.shown_at = time.clock_gettime(time.CLOCK_BOOTTIME)
+        # The first frame (cover, blur, text) takes a few hundred ms to draw. Start the slide's clock
+        # only once it is painted, or the whole slide would be over before anything is seen.
+        clock = w.get_frame_clock()
+        if clock:
+            self.wait_paint, hid = True, [0]
+            def painted(c):
+                c.disconnect(hid[0]); self.wait_paint = False; self.anim_last = None
+                GLib.timeout_add(MENU_MS + 150, self.start_bus)   # in case the slide never ends
+            hid[0] = clock.connect("after-paint", painted)
+        self.animate(1.0)
+        GLib.timeout_add(2000, self.start_bus)            # in case nothing is ever painted
+        GLib.timeout_add(1500, trim)
+        return False
+
+    def start_bus(self):
+        if self.bus is None and self.win and not self.closing:
+            self.connect_bus()
+        return False
+
+    # Cinnamon's panel-menu animation (popupMenu.js): a menu on a top panel fades in while sliding
+    # down 12 px into place, ease-out-quad; it closes by fading out while sliding 12 px back up,
+    # ease-in-quad; 150 ms each. Played only when Effects > "menus" is on (and effects at all).
+    def effects_on(self):
+        try:
+            s = Gio.Settings.new("org.cinnamon")
+            return s.get_boolean("desktop-effects-on-menus") and s.get_boolean("desktop-effects-workspace")
+        except Exception:
+            return True
+
+    def set_shown(self, v):
+        self.shown = v
+        Gtk.Widget.set_opacity(self.win, v)
+        self.win.move(self.anim_base[0], self.anim_base[1] - round(MENU_OFFSET * (1 - v)))
+
+    def animate(self, target):
+        """Run the popup towards shown (1) or gone (0), from wherever it is now, so a click halfway
+        through simply turns it around."""
+        if not self.win: return
+        if self.anim_id: self.win.remove_tick_callback(self.anim_id); self.anim_id = 0
+        self.anim_from, self.anim_to = self.shown, target
+        self.anim_len = MENU_MS / 1000 * abs(target - self.shown) if self.effects_on() else 0
+        self.anim_elapsed, self.anim_last = 0.0, None
+        if self.anim_len <= 0:
+            self.set_shown(target); self.anim_done(); return
+        self.anim_id = self.win.add_tick_callback(self.anim_step)
+
+    def anim_step(self, w, clock):
+        now = time.monotonic()
+        if self.wait_paint or self.anim_last is None:
+            self.anim_last = None if self.wait_paint else now; return True
+        # advance at most ~one 30 fps frame per tick, so a slow frame can't skip part of the slide
+        self.anim_elapsed += min(now - self.anim_last, 0.034); self.anim_last = now
+        t = min(1.0, self.anim_elapsed / self.anim_len)
+        e = 1 - (1 - t) ** 2 if self.anim_to > self.anim_from else t * t   # ease-out / ease-in quad
+        self.set_shown(self.anim_from + (self.anim_to - self.anim_from) * e)
+        if t < 1.0: return True
+        self.anim_id = 0; self.anim_done()
+        return False
+
+    def anim_done(self):
+        if self.anim_to >= 1.0:
+            self.start_bus()
+        elif self.closing:
+            self.win.destroy(); self.win = None
+            Gdk.Display.get_default().flush()
+            self.quit()
+
+    def close(self):
+        if self.closing: return
+        if not self.win:
+            self.quit(); return
+        self.closing = True
+        if self.shown >= 1.0:                  # slide away from wherever it was dragged to
+            x, y = self.win.get_position()
+            self.anim_base = (x, y)
+        self.animate(0.0)
+
+    def on_focus_out(self, w, e):
+        """Like a panel menu: clicking anywhere else closes it."""
+        now = time.clock_gettime(time.CLOCK_BOOTTIME)
+        if self.closing or self.shown_at is None or now - self.shown_at < 0.4: return False
+        try: open(os.path.join(CACHE, ".focus-closed"), "w").write("%.3f" % now)
+        except OSError: pass
+        self.close()
+        return False
+
+    def click_closed_it(self, launched):
+        """True when this launch came from the same click that just closed the popup by taking focus
+        from it (e.g. clicking its panel button while it is open): that click meant "close"."""
+        try: closed = float(open(os.path.join(CACHE, ".focus-closed")).read())
+        except (OSError, ValueError): return False
+        return launched is not None and -0.2 < launched - closed < 0.8
+
+    def show_last(self):
+        """Show the song from last time at once (with its picture), so the popup slides in full,
+        not empty. The players correct it a moment later if something else is playing now."""
+        try:
+            last = json.load(open(os.path.join(CACHE, "last.json")))
+            art, title = last.get("art"), last.get("title")
+            if not (last.get("url") and art and title is not None and
+                    all(os.path.exists(art[k]) for k in ("front", "back"))): return
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return
+        self.art_url = last["url"]
+        self.src.set_text(last.get("src", "")); self.device.set_text(last.get("device", ""))
+        self.pending_text = (title, last.get("artist", ""))
+        self.show_art(art, instant=True)
+
+    def remember(self):
+        """What the popup shows now, for show_last next time."""
+        if not self.art_url or not self.art: return
+        t, a = self.texts[self.slot]
+        try:
+            json.dump({"url": self.art_url, "art": self.art, "title": t.get_text(), "artist": a.get_text(),
+                       "src": self.src.get_text(), "device": self.device.get_text()},
+                      open(os.path.join(CACHE, "last.json"), "w"))
+        except OSError:
+            pass
+
+    def clear_bg(self, wid, cr):
+        cr.set_source_rgba(0, 0, 0, 0); cr.set_operator(cairo.OPERATOR_SOURCE); cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        return False
+
+    # ================================================================ painting
+    def draw_card(self, wid, cr):
+        a = wid.get_allocation(); w, h = a.width, a.height
+        e = ease_in_out(self.fade)
+        cr.save(); rounded_rect(cr, w, h, RADIUS); cr.clip()
+        self.blend(cr, w, h, e)
+        g = cairo.LinearGradient(0, 0, 0, 96)                     # keeps the top label readable, even on white covers
+        g.add_color_stop_rgba(0, 0, 0, 0, .50); g.add_color_stop_rgba(.55, 0, 0, 0, .22); g.add_color_stop_rgba(1, 0, 0, 0, 0)
+        cr.set_source(g); cr.paint()
+        cr.restore()
+        return False
+
+    def blend(self, cr, w, h, e):
+        """old*(1-e) + new*e. Adding premultiplied layers keeps the card's opacity steady all the way
+        through, where painting one see-through layer over another dipped and flickered."""
+        cr.push_group()
+        self.paint_look(cr, self.look_old, w, h, 1 - e)
+        cr.set_operator(cairo.OPERATOR_ADD)
+        self.paint_look(cr, self.look_new, w, h, e)
+        cr.pop_group_to_source(); cr.paint()
+
+    def paint_look(self, cr, look, w, h, alpha):
+        if alpha <= 0.002: return
+        if look[0] == "snap":                                     # a frozen mid-fade frame
+            cr.set_source_surface(look[1], 0, 0); cr.paint_with_alpha(alpha); return
+        theme, back, front = look
+        cr.push_group(); cr.set_operator(cairo.OPERATOR_OVER)
+        if theme in ("glass", "artwork") and back:
+            Gdk.cairo_set_source_pixbuf(cr, back, 0, 0); cr.paint_with_alpha(0.84 if theme == "glass" else 1.0)
+        else:
+            cr.set_source_rgba(26 / 255, 26 / 255, 28 / 255, .80); cr.paint()
+        if front:
+            Gdk.cairo_set_source_pixbuf(cr, front, 0, 0); cr.paint()
+            g = cairo.LinearGradient(0, W * 0.5, 0, h)            # scrim: white text stays readable on bright covers
+            g.add_color_stop_rgba(0, 0, 0, 0, 0); g.add_color_stop_rgba(0.35, 0, 0, 0, .24)
+            g.add_color_stop_rgba(1, 0, 0, 0, .34)
+            cr.set_source(g); cr.paint()
+        else:                                                     # no cover: a soft note glyph area
+            cr.set_source_rgba(1, 1, 1, .06); cr.rectangle(0, 0, w, W * 0.72); cr.fill()
+        cr.pop_group_to_source(); cr.paint_with_alpha(alpha)
+
+    def make_look(self):
+        back = front = None
+        if self.art:
+            try:
+                front = GdkPixbuf.Pixbuf.new_from_file(self.art["front"])
+                if self.theme != "clear": back = GdkPixbuf.Pixbuf.new_from_file(self.art["back"])
+            except GLib.Error:
+                pass
+        return (self.theme, back, front)
+
+    def start_fade(self):
+        a = self.card.get_allocation()
+        if self.fade < 1.0 and a.width > 1:
+            snap = cairo.ImageSurface(cairo.FORMAT_ARGB32, a.width, a.height)
+            self.blend(cairo.Context(snap), a.width, a.height, ease_in_out(self.fade))
+            self.look_old = ("snap", snap)
+        else:
+            self.look_old = self.look_new
+        self.look_new = self.make_look()
+        self.fade, self.fade_start = 0.0, time.monotonic()
+        if not self.fade_id: self.fade_id = GLib.timeout_add(16, self.fade_step)
+
+    def fade_step(self):
+        self.fade = min(1.0, (time.monotonic() - self.fade_start) * 1000 / FADE_MS)
+        self.card.queue_draw()
+        if self.fade >= 1.0:
+            self.fade_id = 0
+            self.look_old = ("clear", None, None)                 # let go of the old pictures
+            GLib.idle_add(trim)
+            return False
+        return True
+
+    def set_accent(self, colour):
+        self.acc_css.load_from_data(("#np-time.np-remaining { color: %s; }" % colour).encode())
+
+    def icon_pb(self, name, size, alpha=1.0):
+        """A ready-drawn white icon. GTK draws these icons from SVG files, and only loading its SVG
+        renderer cost ~230 ms on every open; so each icon is drawn once and kept as a small PNG
+        (per icon theme, so changing themes redraws them)."""
+        theme = Gtk.Settings.get_default().props.gtk_icon_theme_name or "default"
+        path = os.path.join(CACHE, "icons", "%s-%s-%d-%d.png" % (theme, name, size, round(alpha * 100)))
+        try:
+            return GdkPixbuf.Pixbuf.new_from_file(path)
+        except GLib.Error:
+            pass
+        info = Gtk.IconTheme.get_default().lookup_icon(name, size, Gtk.IconLookupFlags.FORCE_SIZE)
+        if not info: return None
+        pb = info.load_symbolic(Gdk.RGBA(1, 1, 1, alpha), None, None, None)[0]
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True); pb.savev(path, "png", [], [])
+        except (GLib.Error, OSError):
+            pass
+        return pb
+
+    def button(self, icon, size, cb, extra=None):
+        b = Gtk.Button(); b.get_style_context().add_class("np-btn")
+        if extra: b.get_style_context().add_class(extra)
+        b.icon_size = size
+        img = Gtk.Image.new_from_pixbuf(self.icon_pb(icon, size))
+        b.add(img); b.connect("clicked", cb); b.set_relief(Gtk.ReliefStyle.NONE); b.set_can_focus(False)
+        return b
+
+    def on_key(self, w, e):
+        k = Gdk.keyval_name(e.keyval)
+        if k == "Escape": self.close()
+        elif k == "space": self.toggle_play()
+        elif k == "Right": self.call("Next")
+        elif k == "Left": self.call("Previous")
+        elif k in ("t", "T"): self.next_theme()
+        else: return False
+        return True
+
+    def next_theme(self, *a):
+        self.theme = THEMES[(THEMES.index(self.theme) + 1) % len(THEMES)]
+        open(os.path.join(CONF, "theme"), "w").write(self.theme)
+        self.b_theme.get_child().set_from_pixbuf(self.icon_pb(THEME_ICON[self.theme], self.b_theme.icon_size))
+        self.b_theme.set_tooltip_text("Look: " + self.theme + "  (T)")
+        self.start_fade()
+
+    def show_track_text(self, title, artist):
+        t, a = self.texts[self.slot]
+        if t.get_text() == title and a.get_text() == artist: return
+        self.slot ^= 1
+        t, a = self.texts[self.slot]
+        t.set_text(title); a.set_text(artist)
+        # the very first text appears with the window; only later song changes cross-fade
+        self.text_stack.set_visible_child_full(str(self.slot), Gtk.StackTransitionType.CROSSFADE
+                                               if self.filled else Gtk.StackTransitionType.NONE)
+        self.filled = True
+
+    def apply_text(self):
+        if self.text_wait: GLib.source_remove(self.text_wait); self.text_wait = 0
+        if self.pending_text: self.show_track_text(*self.pending_text); self.pending_text = None
+        return False
+
+    def show_art(self, art, instant=False):
+        self.art = art
+        if art:
+            for f in (art["front"], art["back"], art_memo(self.art_url or "")):
+                try: os.utime(f)
+                except OSError: pass
+        self.apply_text()                               # new title and new cover fade in together
+        self.set_accent(art["accent"] if art else "rgba(255,255,255,0.80)")
+        if instant:                                     # same song as last time: no fade on open
+            self.look_old = self.look_new = self.make_look(); self.fade = 1.0; self.card.queue_draw()
+        else:
+            self.start_fade()
+        self.remember()
+        return False
+
+    # ================================================================ D-Bus
+    def connect_bus(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        # only media players coming and going (before: every program on the session bus, including
+        # each helper this script starts, made it re-ask every player and stall the window)
+        self.bus.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+                                  "/org/freedesktop/DBus", MPRIS, Gio.DBusSignalFlags.MATCH_ARG0_NAMESPACE,
+                                  self.players_changed)
+        self.bus.signal_subscribe(None, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                                  "/org/mpris/MediaPlayer2", PLAYER, 0, self.on_props)
+        self.bus.signal_subscribe(None, PLAYER, "Seeked", "/org/mpris/MediaPlayer2", None, 0,
+                                  lambda c, s, *a: s == self.owner and self.sync_position(force=True))
+        if not self.art:                    # keep the cover show_last put up; the player check below
+            self.show_art(None, instant=True)   # replaces it only if a different song is playing
+        self.choose(); self.refresh()
+
+    def dbus(self, dest, path, iface, method, args=None, timeout=1500):
+        try:
+            r = self.bus.call_sync(dest, path, iface, method, args, None, 0, timeout, None)
+            return r.unpack() if r else None
+        except GLib.Error:
+            return None
+
+    def get(self, name, prop, iface=PLAYER):
+        r = self.dbus(name, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
+                      GLib.Variant("(ss)", (iface, prop)))
+        return r[0] if r else None
+
+    def players(self):
+        r = self.dbus("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames")
+        return [n for n in (r[0] if r else []) if n.startswith(MPRIS + ".")]
+
+    def players_changed(self, *a):
+        """Players appear and vanish in bursts: re-pick once, 300 ms after the last change."""
+        if self.choose_id: GLib.source_remove(self.choose_id)
+        self.choose_id = GLib.timeout_add(300, self.delayed_choose)
+
+    def delayed_choose(self):
+        self.choose_id = 0
+        return self.choose()
+
+    def choose(self):
+        if not self.win or self.closing: return False
+        ps = self.players()
+        rank = lambda n: (self.get(n, "PlaybackStatus") == "Playing", "kdeconnect" in n, n == self.player)
+        best = max(ps, key=rank) if ps else None
+        pin = os.environ.get("NOWPLAYING_PLAYER")          # testing: stick to one player
+        if pin: best = pin if pin in ps else None
+        if best != self.player:
+            self.player, self.owner = best, None
+            if best:
+                r = self.dbus("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                              "GetNameOwner", GLib.Variant("(s)", (best,)))
+                self.owner = r[0] if r else None
+            self.attach_kdeconnect()
+            self.track_key = None
+            self.refresh()
+        return False
+
+    # ---- KDE Connect: the phone's real position, volume and seeking live in its mprisremote interface
+    def kpath(self, dev=None): return "/modules/kdeconnect/devices/%s/mprisremote" % (dev or self.kdev)
+
+    def kget(self, prop, dev=None):
+        r = self.dbus(KDEC, self.kpath(dev), "org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (KREMOTE, prop)))
+        return r[0] if r else None
+
+    def kset(self, prop, value):
+        """Sent without waiting for the answer, so a slow phone can't freeze the popup."""
+        self.bus.call(KDEC, self.kpath(), "org.freedesktop.DBus.Properties", "Set",
+                      GLib.Variant("(ssv)", (KREMOTE, prop, value)), None, 0, 2000, None, None, None)
+
+    def attach_kdeconnect(self):
+        for sid in self.ksub: self.bus.signal_unsubscribe(sid)
+        self.ksub, self.kdev, self.dev_name, self.k_art = [], None, "", False
+        if not self.player or "kdeconnect" not in self.player: return
+        ident = self.get(self.player, "Identity", MPRIS) or ""
+        r = self.dbus(KDEC, "/modules/kdeconnect", "org.kde.kdeconnect.daemon", "devices", GLib.Variant("(bb)", (True, True)))
+        for dev in (r[0] if r else []):
+            plist = self.kget("playerList", dev) or []
+            pick = next((p for p in plist if ident.startswith(p)), plist[0] if len(plist) == 1 else None)
+            if not pick: continue
+            self.kdev = dev
+            self.k_art = self.kget("localAlbumArtUrl", dev) is not None   # KDE Connect 24.08+: phone covers
+            n = self.dbus(KDEC, "/modules/kdeconnect/devices/" + dev, "org.freedesktop.DBus.Properties", "Get",
+                          GLib.Variant("(ss)", ("org.kde.kdeconnect.device", "name")))
+            self.dev_name = n[0] if n else ""
+            if self.kget("player") != pick: self.kset("player", GLib.Variant("s", pick))
+            for sig_iface, sig in ((KREMOTE, "propertiesChanged"), ("org.freedesktop.DBus.Properties", "PropertiesChanged")):
+                self.ksub.append(self.bus.signal_subscribe(KDEC, sig_iface, sig, self.kpath(), None, 0,
+                                                           lambda *a: GLib.idle_add(self.sync_position)))
+            return
+
+    def on_props(self, conn, sender, path, iface, signal, params):
+        changed = params.unpack()[1]
+        if sender != self.owner:
+            if changed.get("PlaybackStatus") == "Playing": self.players_changed()
+            return
+        if "Metadata" in changed:
+            if self.refresh_id: GLib.source_remove(self.refresh_id)
+            self.refresh_id = GLib.timeout_add(220, self.debounced_refresh)
+        elif "PlaybackStatus" in changed: self.refresh()
+        elif "Position" in changed or "Volume" in changed: self.sync_position()
+
+    def debounced_refresh(self):
+        self.refresh_id = 0
+        return self.refresh()
+
+    def call(self, method, args=None):
+        if not self.player: return
+        self.bus.call(self.player, "/org/mpris/MediaPlayer2", PLAYER, method, args, None, 0, 2000, None, None, None)
+        GLib.timeout_add(600, self.refresh)
+        GLib.timeout_add(1800, self.refresh)
+
+    def toggle_play(self):
+        if not self.player: return
+        self.set_playing(not self.playing)              # show it straight away; the player corrects us
+        self.call("PlayPause")
+
+    def refresh(self):
+        if not self.win or self.closing: return False
+        if not self.player:
+            self.src.set_text("Not playing"); self.device.set_text(""); self.vol_row.hide()
+            self.show_track_text("Nothing playing", "Play something on your phone")
+            self.length = 0; self.set_playing(False); self.set_position(0)
+            if self.art_url is not None: self.art_url = None; self.show_art(None)
+            return False
+        md = self.get(self.player, "Metadata") or {}
+        ident = self.get(self.player, "Identity", MPRIS) or self.player.split(".")[-1]
+        app = ident.split(" - ")[0] if self.kdev else ident
+        self.src.set_text("Playing from " + app)
+        self.device.set_text(self.dev_name if self.kdev else "This PC")
+        title = jp_title(md.get("xesam:title") or "Unknown")
+        artists = md.get("xesam:artist") or []
+        a = ", ".join(artists) if isinstance(artists, list) else str(artists)
+        self.pending_text = (title, a)
+        self.length = int(md.get("mpris:length") or 0)
+        self.track_id = md.get("mpris:trackid") or self.track_id
+        key = (title, a, self.length)
+        new_song = key != self.track_key
+        if new_song:
+            self.track_key = key; self.last_raw = None; self.set_position(0)
+        self.set_playing(self.get(self.player, "PlaybackStatus") == "Playing")
+        url = md.get("mpris:artUrl") or ("lookup:" + title + "\x00" + a)
+        if url != self.art_url:
+            self.art_url = url
+            try:
+                last = json.load(open(os.path.join(CACHE, "last.json")))
+                hit = last["url"] == url and all(os.path.exists(last["art"][k]) for k in ("front", "back"))
+            except (OSError, ValueError, KeyError, TypeError):
+                hit = False
+            if hit: self.show_art(last["art"], instant=True)
+            elif (known := self.remembered_art(url)): self.show_art(known)   # played before: no helper
+            else:
+                self.load_art(url)
+                if not self.text_wait and self.texts[self.slot][0].get_text():   # (first open: show text now)
+                    self.text_wait = GLib.timeout_add(TEXT_WAIT_MS, self.apply_text)
+        if not self.text_wait: self.apply_text()
+        self.sync_position(force=new_song)
+        return False
+
+    # ================================================================ position + volume
+    def position(self):
+        p = self.pos_base + ((time.monotonic() - self.pos_time) * 1e6 if self.playing else 0)
+        return int(min(p, self.length) if self.length else p)
+
+    def set_position(self, us):
+        self.pos_base, self.pos_time = int(us), time.monotonic()
+        if self.win: self.draw_position()
+
+    def set_playing(self, playing):
+        if playing != self.playing:
+            self.pos_base, self.pos_time = self.position(), time.monotonic()
+            self.playing = playing
+        self.b_play.get_child().set_from_pixbuf(self.icon_pb(
+            "media-playback-pause-symbolic" if playing else "media-playback-start-symbolic", self.b_play.icon_size))
+        want = playing and self.length > 0
+        if want and not self.tick_id: self.tick_id = GLib.timeout_add(500, self.tick)
+        elif not want and self.tick_id: GLib.source_remove(self.tick_id); self.tick_id = 0
+
+    def sync_position(self, force=False):
+        """Read position, play state and volume from the player. KDE Connect keeps the phone's
+        position ticking itself; we only take a value when it differs from the last one."""
+        if not self.player or self.dragging or self.closing: return False
+        if self.kdev:
+            raw = self.kget("position")
+            kp = self.kget("isPlaying")
+            if kp is not None: self.set_playing(bool(kp))
+            vol = self.kget("volume")
+            us = int(raw) * 1000 if raw is not None else None
+        else:
+            raw = self.get(self.player, "Position")
+            v = self.get(self.player, "Volume")
+            vol = round(v * 100) if isinstance(v, float) else None
+            us = int(raw) if raw is not None else None
+        self.vol_row.set_visible(vol is not None)              # hidden for players without volume
+        if vol is not None:
+            for c in self.vol_row.get_children(): c.show_all()
+            if not self.vol_lock and not self.vol_drag:
+                self.vol_lock = True; self.vscale.set_value(vol); self.vol_lock = False
+        if us is None: return False
+        if self.kdev and not force and raw == self.last_raw: return False
+        self.last_raw = raw
+        self.set_position(us)
+        return False
+
+    def tick(self):
+        if not self.dragging: self.draw_position()
+        self.sync_n += 1
+        if self.sync_n % 10 == 0: self.sync_position()       # every 5 s
+        return True
+
+    def show_times(self, us):
+        fmt = lambda u: "%d:%02d" % (u // 60_000_000, u // 1_000_000 % 60)
+        if self.length:
+            self.t_pos.set_text(fmt(int(us))); self.t_len.set_text("-" + fmt(max(0, self.length - int(us))))
+        else:
+            self.t_pos.set_text(""); self.t_len.set_text("")
+
+    def draw_position(self):
+        p = self.position()
+        self.scale.set_value(p / self.length if self.length else 0)
+        self.show_times(p)
+
+    def on_drag_start(self, *a):
+        self.dragging = True
+        return False
+
+    def on_seek(self, *a):
+        self.dragging = False
+        if not self.length: return False
+        target = int(self.scale.get_value() * self.length)
+        if self.kdev:
+            self.kset("position", GLib.Variant("i", target // 1000)); self.last_raw = target // 1000
+        else:
+            self.call("SetPosition", GLib.Variant("(ox)", (self.track_id, target)))
+        self.set_position(target)
+        GLib.timeout_add(1500, lambda: self.sync_position())
+        return False
+
+    def on_volume(self, s):
+        """While dragging, pass the volume on at most 10 times a second (always ending on the last)."""
+        if self.vol_lock or not self.player: return
+        self.vol_want = int(s.get_value())
+        if not self.vol_timer:
+            self.send_volume(); self.vol_timer = GLib.timeout_add(100, self.volume_tick)
+
+    def volume_tick(self):
+        if self.vol_want != self.vol_sent and self.player:
+            self.send_volume(); return True
+        self.vol_timer = 0
+        return False
+
+    def send_volume(self):
+        v = self.vol_sent = self.vol_want
+        if self.kdev:
+            self.kset("volume", GLib.Variant("i", v))
+        else:
+            self.bus.call(self.player, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Set",
+                          GLib.Variant("(ssv)", (PLAYER, "Volume", GLib.Variant("d", v / 100))),
+                          None, 0, 1000, None, None, None)
+
+    # ================================================================ artwork loading
+    def remembered_art(self, url):
+        """The cover already worked out for this song, if any. Looked-up covers are re-checked after
+        a day, in case the phone has gained the song's own file (and cover) since."""
+        p = art_memo(url)
+        try:
+            if url.startswith("lookup:") and time.time() - os.path.getmtime(p) > 86400: return None
+            art = json.load(open(p))
+            if not all(os.path.exists(art[k]) for k in ("front", "back")): return None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return art
+
+    def load_art(self, url):
+        """Hand the picture to the helper process; it finds/downloads/processes it and prints JSON."""
+        if url.startswith("lookup:") and self.k_art and getattr(self, "lookup_waited", None) != url:
+            self.lookup_waited = url                    # KDE Connect 24.08+ sends the phone's own cover
+            GLib.timeout_add(2000, lambda: url == self.art_url and self.load_art(url))  # shortly after the song
+            return
+        if url.startswith("lookup:"):
+            title, artist = url[7:].split("\x00", 1); job = ["lookup", title, artist, self.kdev or ""]
+        elif url.startswith("file://"):
+            job = ["file", GLib.filename_from_uri(url)[0]]
+        elif url.startswith("data:"):
+            job = ["data", url]
+        elif url.startswith("http"):
+            job = ["url", url]
+        else:
+            self.show_art(None); return
+        try:
+            proc = Gio.Subprocess.new([sys.executable, "-I", "-c", ART_WORKER, CACHE, str(W), str(BG_H)] + job,
+                                      Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+        except GLib.Error:
+            self.show_art(None); return
+
+        def done(p, res):
+            try:
+                out = p.communicate_utf8_finish(res)[1] or ""
+                art = json.loads(out) if out.strip() else None
+            except (GLib.Error, ValueError):
+                art = None
+            if art:
+                try: json.dump(art, open(art_memo(url), "w"))
+                except OSError: pass
+            if url == self.art_url and self.win and not self.closing:
+                self.show_art(art)
+        proc.communicate_utf8_async(None, None, done)
+
+
+if __name__ == "__main__":
+    # Tell the running copy when this launch happened (see do_command_line).
+    code = NowPlaying().run(sys.argv + ["--launched-at=%.3f" % LAUNCHED])
+    # Leave at once: a slow Python shutdown kept the app's name taken for a moment after closing,
+    # and a click in that moment went to the dying copy and was lost.
+    sys.stdout.flush(); sys.stderr.flush()
+    os._exit(code or 0)

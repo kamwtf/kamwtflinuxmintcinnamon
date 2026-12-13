@@ -1,0 +1,64 @@
+/* DarkShadow look for Lutris only (launched with GTK_THEME=DarkShadow-Lutris).
+   Base: WhiteSur-Dark-solid. Undo: delete ~/.local/share/applications/net.lutris.Lutris.desktop */
+@import url("resource:///org/gnome/theme/gtk.css");
+
+window.background, .background, scrolledwindow, viewport { background-color: #111111; }
+
+headerbar, .titlebar {
+  background: #111111; box-shadow: none;
+  border-bottom: 1px solid rgba(255,255,255,0.05);
+}
+headerbar button { border-radius: 9px; color: #bdbdbd; }
+headerbar button:hover { background: #262626; color: #ffffff; }
+
+headerbar entry, entry.search {
+  background: #1c1c1c; color: #e2e2e2; border: none; box-shadow: none;
+  border-radius: 10px; min-height: 30px;
+}
+headerbar entry:focus, entry.search:focus { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.25); }
+
+/* sidebar */
+.sidebar, .sidebar list, .sidebar row { background-color: #0c0c0c; }
+.sidebar { border-right: 1px solid rgba(255,255,255,0.04); }
+.sidebar row { background-color: transparent; color: #9a9a9a; border-radius: 9px; margin: 1px 8px; padding: 2px 4px; }
+.sidebar row:hover:not(:selected) { background-color: #1a1a1a; color: #e2e2e2; }
+.sidebar row:selected { background-color: #262626; color: #ffffff; }
+.sidebar row image { color: inherit; -gtk-icon-shadow: none; }
+.sidebar-header { margin-top: 10px; }
+.sidebar-header label, .sidebar .dim-label {
+  color: #5f5f5f; font-size: 0.82em; font-weight: 600; letter-spacing: 1px;
+}
+.sidebar separator { background: transparent; min-height: 0; }
+
+/* game grid */
+iconview, iconview.view, .view iconview, scrolledwindow iconview.view { background-color: #111111; color: #8e8e8e; }
+iconview:hover { background-color: transparent; color: #e2e2e2; -gtk-icon-effect: highlight; }
+iconview:selected, iconview:selected:focus {
+  background-color: transparent; color: #ffffff; -gtk-icon-effect: none;
+}
+iconview:selected:hover { -gtk-icon-effect: highlight; }
+iconview.rubberband, .rubberband { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.2); }
+
+/* list view */
+treeview.view { background-color: #111111; color: #bdbdbd; }
+treeview.view:selected { background-color: #262626; color: #ffffff; }
+treeview.view header button { background: #111111; color: #6f6f6f; border: none; }
+
+/* bottom game bar, popovers, menus */
+.game-bar, actionbar, revealer > box { background-color: #0e0e0e; }
+popover, popover.background, menu, .menu {
+  background-color: #1c1c1c; border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+}
+modelbutton:hover, menuitem:hover { background-color: #262626; border-radius: 8px; }
+
+button.suggested-action, button.suggested-action:hover {
+  background: #e2e2e2; color: #111111; border: none; border-radius: 9px;
+}
+
+scrollbar, scrollbar trough { background: transparent; border: none; }
+scrollbar slider { background-color: rgba(255,255,255,0.16); border-radius: 8px; min-width: 6px; min-height: 6px; }
+scrollbar slider:hover { background-color: rgba(255,255,255,0.3); }
+
+scale highlight { background: #e2e2e2; }
+scale slider { background: #ffffff; border: none; }

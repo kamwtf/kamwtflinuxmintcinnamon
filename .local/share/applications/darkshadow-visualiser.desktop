@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Visualiser
+Comment=Audio visualiser in the rice's colours (cava)
+Exec=sh -c "exec $HOME/.local/bin/visualiser"
+Icon=audio-x-generic-symbolic
+Terminal=false
+Categories=AudioVideo;Audio;

@@ -1,0 +1,98 @@
+@import "colours.css";
+/* DarkShadow for Firefox: same palette as the Cinnamon rice.
+     surface #111111   raised #1c1c1c   hover #262626   line rgba(255,255,255,.07)   text #e2e2e2
+   Undo: rename this folder (chrome) to chrome.bak and restart Firefox. */
+
+:root, :root:-moz-lwtheme {
+  --ds-surface: #111111;
+  --ds-raised:  #1c1c1c;
+  --ds-hover:   #262626;
+  --ds-line:    rgba(255, 255, 255, 0.07);
+  --ds-text:    #e2e2e2;
+
+  /* frame and toolbars */
+  --lwt-accent-color: var(--ds-surface) !important;
+  --lwt-accent-color-inactive: var(--ds-surface) !important;
+  --lwt-text-color: var(--ds-text) !important;
+  --toolbar-bgcolor: var(--ds-surface) !important;
+  --toolbar-color: var(--ds-text) !important;
+  --toolbar-field-background-color: var(--ds-raised) !important;
+  --toolbar-field-focus-background-color: var(--ds-raised) !important;
+  --toolbar-field-color: var(--ds-text) !important;
+  --toolbar-field-focus-color: var(--ds-text) !important;
+  --toolbar-field-border-color: transparent !important;
+  --toolbar-field-focus-border-color: var(--ds-accent, rgba(255, 255, 255, 0.18)) !important;
+  --chrome-content-separator-color: transparent !important;
+  --toolbarbutton-hover-background: var(--ds-hover) !important;
+  --toolbarbutton-active-background: #2c2c2c !important;
+  --toolbarbutton-border-radius: 99px !important;
+  --focus-outline-color: rgba(255, 255, 255, 0.35) !important;
+
+  /* tabs */
+  --tab-selected-bgcolor: var(--ds-raised) !important;
+  --tab-selected-textcolor: #ffffff !important;
+  --tab-hover-background-color: var(--ds-hover) !important;
+  --tab-border-radius: 12px !important;
+  --tab-selected-shadow: none !important;
+  --tab-attention-icon-color: var(--ds-text) !important;
+
+  /* menus and popups, like the Cinnamon menus */
+  --arrowpanel-background: var(--ds-surface) !important;
+  --arrowpanel-color: var(--ds-text) !important;
+  --arrowpanel-border-color: var(--ds-line) !important;
+  --arrowpanel-border-radius: 18px !important;
+  --panel-item-hover-bgcolor: var(--ds-hover) !important;
+  --panel-separator-color: var(--ds-line) !important;
+  --urlbarView-highlight-background: var(--ds-hover) !important;
+  --urlbarView-highlight-color: #ffffff !important;
+  --sidebar-background-color: var(--ds-surface) !important;
+  --sidebar-text-color: var(--ds-text) !important;
+
+  font-family: "Google Sans Flex", "Noto Sans", sans-serif !important;
+}
+
+/* one flat colour from the tab strip down to the page */
+#navigator-toolbox, #TabsToolbar, #nav-bar, #PersonalToolbar, #titlebar {
+  background-color: var(--ds-surface) !important;
+  background-image: none !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+#navigator-toolbox { border-bottom: 1px solid var(--ds-line) !important; }
+
+/* tabs: soft pills, no top line */
+.tab-background {
+  border-radius: var(--tab-border-radius) !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+.tab-background:is([selected], [multiselected]) { background-color: var(--ds-raised) !important; }
+.tab-line, .tabbrowser-tab::after, .tabbrowser-tab::before { display: none !important; }
+.tab-label { font-weight: 500 !important; }
+
+/* address bar: a pill, like the rice's search fields */
+#urlbar-background, #searchbar {
+  border-radius: 99px !important;
+  border: 1px solid transparent !important;
+  box-shadow: none !important;
+}
+#urlbar[focused] > #urlbar-background, #urlbar[open] > #urlbar-background {
+  border-color: var(--ds-accent, rgba(255, 255, 255, 0.18)) !important;
+  border-radius: 18px !important;
+}
+#urlbar[open] > #urlbar-background { background-color: var(--ds-surface) !important; }
+#urlbar-input-container { padding-inline: 6px !important; }
+.urlbarView-row { border-radius: 10px !important; }
+
+/* menus */
+menupopup, panel { --panel-border-radius: 18px !important; }
+menupopup > menuitem, menupopup > menu { border-radius: 10px !important; }
+menupopup {
+  --panel-background: var(--ds-surface) !important;
+  --panel-color: var(--ds-text) !important;
+  --panel-border-color: var(--ds-line) !important;
+}
+
+/* quieter chrome */
+#tracking-protection-icon-container, #identity-box { border-radius: 99px !important; }
+#nav-bar { padding-block: 3px !important; }

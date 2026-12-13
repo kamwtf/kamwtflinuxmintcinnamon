@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+# Every image you copy (screenshot, "Copy Image" in a browser, etc.) is saved as a PNG in
+# ~/Pictures/Clipboard, so any "upload a file" dialog can pick it from the Clipboard bookmark.
+# Event-driven: it sleeps until the clipboard changes (no polling). Keeps the newest 30 images,
+# and any image older than 1 hour goes to the Trash (checked every 5 minutes).
+import os, time, glob, hashlib, subprocess, gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+
+DIR = os.path.expanduser("~/Pictures/Clipboard")
+KEEP = 30
+MAX_AGE = 3600          # seconds an image is kept
+os.makedirs(DIR, exist_ok=True)
+clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+last = {"t": 0.0, "hash": None}
+
+def got_image(_clip, pixbuf):
+    if pixbuf is None:
+        return
+    # the same picture again (e.g. the clipboard manager re-offers it when an app closes): skip
+    h = hashlib.sha1(pixbuf.get_pixels()).hexdigest()
+    if h == last["hash"]:
+        return
+    last["hash"] = h
+    name = time.strftime("clip-%Y-%m-%d_%H-%M-%S.png")
+    path = os.path.join(DIR, name)
+    pixbuf.savev(path, "png", [], [])
+    # "latest.png" always points at the newest one
+    latest = os.path.join(DIR, "latest.png")
+    try:
+        if os.path.islink(latest) or os.path.exists(latest):
+            os.remove(latest)
+        os.symlink(name, latest)
+    except OSError:
+        pass
+    # tidy: keep only the newest KEEP images (moved to Trash, never deleted outright)
+    files = sorted(glob.glob(os.path.join(DIR, "clip-*.png")))
+    trash(files[:-KEEP])
+
+def trash(paths):
+    """Move to the Trash (recoverable), never delete outright."""
+    if paths:
+        subprocess.run(["gio", "trash", "--"] + list(paths), check=False)
+
+def expire():
+    """Images older than MAX_AGE go to the Trash; fix latest.png if its picture went."""
+    now = time.time()
+    old = [f for f in glob.glob(os.path.join(DIR, "clip-*.png")) if now - os.path.getmtime(f) > MAX_AGE]
+    trash(old)
+    latest = os.path.join(DIR, "latest.png")
+    if os.path.islink(latest) and not os.path.exists(latest):
+        os.remove(latest)                       # only the shortcut, the picture is in the Trash
+    return True
+
+def changed(_clip, _event):
+    now = time.monotonic()
+    if now - last["t"] < 0.5:      # some apps fire twice
+        return
+    last["t"] = now
+    if clip.wait_is_image_available():
+        clip.request_image(got_image)
+
+clip.connect("owner-change", changed)
+expire()
+GLib.timeout_add_seconds(300, expire)
+Gtk.main()

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Super+W: pick a wallpaper with rofi (thumbnails), sets it in Cinnamon.
+# Looks in ~/Pictures/Wallpapers (and its folders). "Shuffle" picks a random one.
+DIR="${RICE_WALL_DIR:-$HOME/Pictures/Wallpapers}"
+mapfile -t files < <(find "$DIR" -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) | sort)
+[ ${#files[@]} -gt 0 ] || { notify-send "Wallpapers" "No pictures in $DIR"; exit 0; }
+
+pick=$( { printf 'Shuffle\0icon\x1fmedia-playlist-shuffle\n'
+          for f in "${files[@]}"; do n=$(basename "$f"); printf '%s\0icon\x1f%s\n' "${n%.*}" "$f"; done; } |
+        rofi -dmenu -i -p "Wallpaper" -show-icons \
+             -theme-str 'window {width: 760px;} listview {columns: 3; lines: 3;} element {orientation: vertical; padding: 8px;} element-icon {size: 140px;} element-text {horizontal-align: 0.5;}' )
+[ -n "$pick" ] || exit 0
+
+if [ "$pick" = "Shuffle" ]; then f="${files[RANDOM % ${#files[@]}]}"
+else for f in "${files[@]}"; do n=$(basename "$f"); [ "${n%.*}" = "$pick" ] && break; done; fi
+gsettings set org.cinnamon.desktop.background picture-uri "file://$f"

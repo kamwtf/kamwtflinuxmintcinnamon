@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Match the desktop to the wallpaper.
+
+Picks one accent colour from the current wallpaper and gives it to: the Cinnamon panel, menus
+and dock (active workspace pill, today in the calendar, sliders, running-app line, search
+focus), the terminal (cursor, blue slots, a faint tint), rofi, Firefox (next restart) and `fetch`.
+Backgrounds stay near-black; a grey wallpaper gives the original black-and-white look.
+
+  rice-colours            apply for the current wallpaper
+  rice-colours --watch    apply now and again whenever the wallpaper changes (autostart uses this)
+  rice-colours --mono     back to plain black and white (stays that way until --auto)
+  rice-colours --auto     follow the wallpaper again
+"""
+import colorsys, json, os, re, subprocess, sys, time, urllib.parse
+
+HOME = os.path.expanduser("~")
+CACHE = f"{HOME}/.cache/rice-colours"
+CONF = f"{HOME}/.config/rice-colours"
+THEME_DIR = f"{HOME}/.themes/DarkShadow/cinnamon"
+TEMPLATE = f"{THEME_DIR}/cinnamon.template.css"
+FIREFOX = f"{HOME}/.mozilla/firefox"
+os.makedirs(CACHE, exist_ok=True); os.makedirs(CONF, exist_ok=True)
+
+
+def sh(*a):
+    return subprocess.run(a, capture_output=True, text=True).stdout.strip()
+
+
+def hx(rgb): return "#%02x%02x%02x" % tuple(max(0, min(255, round(c))) for c in rgb)
+def rgb(h): h = h.lstrip("#"); return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+def mix(a, b, t): a, b = rgb(a), rgb(b); return hx(tuple(x + (y - x) * t for x, y in zip(a, b)))
+
+
+def wallpaper():
+    uri = sh("gsettings", "get", "org.cinnamon.desktop.background", "picture-uri").strip("'")
+    return urllib.parse.unquote(urllib.parse.urlparse(uri).path)
+
+
+def pick_accent(path):
+    """Most common strong hue in the picture, made readable on black. None = grey picture."""
+    from PIL import Image
+    try:
+        im = Image.open(path).convert("RGB").resize((80, 80))
+    except Exception:
+        return None
+    bins = [[0.0, 0.0, 0.0, 0.0] for _ in range(36)]   # weight, r, g, b
+    total = 0.0
+    for r, g, b in im.getdata():
+        h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+        total += 1
+        if s < 0.18 or v < 0.15:
+            continue
+        w = s * v
+        k = bins[int(h * 36) % 36]
+        k[0] += w; k[1] += r * w; k[2] += g * w; k[3] += b * w
+    # merge neighbouring hue bins so a gradient counts as one colour
+    best, bw = None, 0.0
+    for i in range(36):
+        w = sum(bins[(i + d) % 36][0] for d in (-1, 0, 1))
+        if w > bw: bw, best = w, i
+    if best is None or bw / total < 0.02:          # under ~2% coloured: treat as grey
+        return None
+    k = [sum(bins[(best + d) % 36][j] for d in (-1, 0, 1)) for j in range(4)]
+    r, g, b = (k[1] / k[0], k[2] / k[0], k[3] / k[0])
+    h, l, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+    r, g, b = colorsys.hls_to_rgb(h, 0.72, min(max(s, 0.40), 0.70))
+    return hx((r * 255, g * 255, b * 255))
+
+
+def palette(accent):
+    mono = accent is None
+    acc = "#e2e2e2" if mono else accent
+    t = 0.0 if mono else 1.0
+    return {
+        "mono": mono,
+        "accent": acc,
+        "surface": mix("#111111", acc, 0.05 * t),
+        "raised": mix("#1c1c1c", acc, 0.07 * t),
+        "hover": mix("#262626", acc, 0.10 * t),
+        "term_bg": mix("#131313", acc, 0.04 * t),
+        "accent_dim": mix("#2a2a2a", acc, 0.35 if not mono else 0.0),
+        "accent_line": acc if not mono else "rgba(255, 255, 255, 0.55)",
+    }
+
+
+# ---------------------------------------------------------------- Cinnamon
+def apply_cinnamon(p):
+    if not os.path.exists(TEMPLATE):
+        return
+    css = open(TEMPLATE).read()
+    s = rgb(p["surface"])
+    css = (css.replace("#111111", p["surface"]).replace("#1c1c1c", p["raised"])
+              .replace("#262626", p["hover"])
+              .replace("rgba(17, 17, 17,", "rgba(%d, %d, %d," % s))
+    a = p["accent"]
+    css += f"""
+/* ===== rice-colours: accent from the wallpaper ({'mono' if p['mono'] else a}) ===== */
+.workspace-button:outlined StLabel {{ background-color: {a}; }}
+.calendar-today {{ background-color: {a}; color: #111111; }}
+.popup-slider-menu-item, .slider {{ -slider-active-background-color: {a}; }}
+.media-keys-osd .level {{ -barlevel-active-background-color: {a}; }}
+.grouped-window-list-item-box:active, .grouped-window-list-item-box:checked,
+.grouped-window-list-item-box.active {{ border-color: {p['accent_line']}; }}
+#menu-search-entry:focus, #appmenu-search-entry:focus, .run-dialog-entry:focus,
+.prompt-dialog-password-entry:focus {{ border: 1px solid {a}; }}
+"""
+    out = f"{THEME_DIR}/cinnamon.css"
+    if os.path.exists(out) and open(out).read() == css:
+        return
+    open(out + ".new", "w").write(css)
+    os.replace(out + ".new", out)
+    # Cinnamon re-reads its theme when the theme name changes
+    if sh("gsettings", "get", "org.cinnamon.theme", "name").strip("'") == "DarkShadow":
+        sh("gsettings", "set", "org.cinnamon.theme", "name", "Mint-Y-Dark-Grey")
+        time.sleep(0.6)
+        sh("gsettings", "set", "org.cinnamon.theme", "name", "DarkShadow")
+
+
+# ---------------------------------------------------------------- terminal
+def apply_terminal(p):
+    prof = sh("gsettings", "get", "org.gnome.Terminal.ProfilesList", "default").strip("'")
+    if not prof:
+        return
+    d = f"/org/gnome/terminal/legacy/profiles:/:{prof}/"
+    a = p["accent"]
+    pal = ['#131313', '#ffb4ab', '#e2e2e2', '#ffffff', '#c6c6c6', '#e2e2e2', '#ffffff', '#e2e2e2',
+           '#919191', '#ffb4ab', '#e2e2e2', '#ffffff', '#c6c6c6', '#e2e2e2', '#ffffff', '#e2e2e2']
+    pal[0] = p["term_bg"]
+    if not p["mono"]:
+        pal[4] = pal[12] = a                    # "blue": prompts, ls folders
+        pal[6] = pal[14] = mix(a, "#ffffff", 0.35)
+    sh("dconf", "write", d + "background-color", f"'{p['term_bg']}'")
+    sh("dconf", "write", d + "palette", str(pal))
+    sh("dconf", "write", d + "cursor-colors-set", "true")
+    sh("dconf", "write", d + "cursor-background-color", f"'{a}'")
+    sh("dconf", "write", d + "cursor-foreground-color", "'#111111'")
+
+
+# ---------------------------------------------------------------- rofi
+def apply_rofi(p):
+    a = p["accent"]
+    open(f"{CACHE}/rofi.rasi", "w").write(f"""/* rice-colours (generated) */
+* {{ sel: {a}; selfg: #111111; bd: {a}33; }}
+window {{ border-color: {a}33; }}
+element selected.normal, element selected.active {{ background-color: {p['accent_dim']}; text-color: #f2f2f2; }}
+""")
+    cfg = f"{HOME}/.config/rofi/config.rasi"
+    line = f'/* rice-colours */ @import "{CACHE}/rofi.rasi"\n'
+    if os.path.exists(cfg) and "rice-colours" not in open(cfg).read():
+        open(cfg, "a").write(line)
+
+
+# ---------------------------------------------------------------- Firefox (applies on restart)
+def apply_firefox(p):
+    try:
+        profiles = [os.path.join(FIREFOX, d) for d in os.listdir(FIREFOX)]
+    except OSError:
+        return
+    for prof in profiles:
+        chrome = os.path.join(prof, "chrome")
+        uc = os.path.join(chrome, "userChrome.css")
+        if not os.path.exists(uc):
+            continue
+        open(os.path.join(chrome, "colours.css"), "w").write(f""":root, :root:-moz-lwtheme {{
+  --ds-surface: {p['surface']} !important;
+  --ds-raised: {p['raised']} !important;
+  --ds-hover: {p['hover']} !important;
+  --ds-accent: {p['accent']} !important;
+}}
+""")
+        css = open(uc).read()
+        if '@import "colours.css"' not in css:
+            open(uc, "w").write('@import "colours.css";\n' + css)
+
+
+# ---------------------------------------------------------------- fetch
+def apply_fetch(p):
+    r, g, b = rgb(p["accent"]) if not p["mono"] else (176, 176, 178)
+    open(f"{CACHE}/accent", "w").write(f"\x1b[38;2;{r};{g};{b}m")
+    subprocess.Popen([f"{HOME}/.local/bin/fetch-render"], stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+
+
+def apply():
+    mode_mono = os.path.exists(f"{CONF}/mono")
+    wp = wallpaper()
+    accent = None if mode_mono else pick_accent(wp)
+    p = palette(accent)
+    p["wallpaper"] = wp
+    old = None
+    try:
+        old = json.load(open(f"{CACHE}/colours.json"))
+    except Exception:
+        pass
+    json.dump(p, open(f"{CACHE}/colours.json", "w"), indent=1)
+    apply_terminal(p); apply_rofi(p); apply_firefox(p); apply_fetch(p)
+    if not old or old.get("accent") != p["accent"] or old.get("surface") != p["surface"] \
+            or not open(f"{THEME_DIR}/cinnamon.css").read().count("rice-colours"):
+        apply_cinnamon(p)
+    print(("mono" if p["mono"] else p["accent"]), "<-", os.path.basename(wp))
+
+
+def watch():
+    apply()
+    mon = subprocess.Popen(["gsettings", "monitor", "org.cinnamon.desktop.background", "picture-uri"],
+                           stdout=subprocess.PIPE, text=True)
+    for _ in mon.stdout:
+        time.sleep(0.8)            # let the new picture finish loading first
+        try:
+            apply()
+        except Exception as e:
+            print("rice-colours:", e, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1] if len(sys.argv) > 1 else ""
+    if arg == "--watch":
+        watch()
+    elif arg == "--mono":
+        open(f"{CONF}/mono", "w").close(); apply()
+    elif arg == "--auto":
+        try: os.remove(f"{CONF}/mono")
+        except FileNotFoundError: pass
+        apply()
+    elif arg in ("-h", "--help"):
+        print(__doc__)
+    else:
+        apply()

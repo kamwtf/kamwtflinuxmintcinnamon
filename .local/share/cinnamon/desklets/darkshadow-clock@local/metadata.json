@@ -1,0 +1,7 @@
+{
+    "uuid": "darkshadow-clock@local",
+    "name": "DarkShadow Clock",
+    "description": "Big stacked clock from DarkShadow's Shell",
+    "prevent-decorations": true,
+    "max-instances": 1
+}

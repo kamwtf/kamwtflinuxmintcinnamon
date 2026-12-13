@@ -1,0 +1,46 @@
+# DarkShadow GRUB theme
+title-text: ""
+desktop-image: "background.png"
+desktop-color: "#ffffff"
+terminal-font: "Google Sans Flex Regular 16"
+terminal-box: ""
+
++ boot_menu {
+  left = 7%
+  top = 34%
+  width = 38%
+  height = 36%
+  item_font = "Google Sans Flex Regular 22"
+  item_color = "#8a8a8a"
+  selected_item_font = "Google Sans Flex Regular 22"
+  selected_item_color = "#111111"
+  item_height = 44
+  item_padding = 20
+  item_spacing = 10
+  icon_width = 0
+  icon_height = 0
+  item_icon_space = 0
+  selected_item_pixmap_style = "select_*.png"
+  scrollbar = false
+}
+
++ label {
+  id = "__timeout__"
+  left = 7%
+  top = 76%
+  width = 38%
+  align = "center"
+  font = "Google Sans Flex Regular 16"
+  color = "#9a9a9a"
+  text = "Starting in %d s"
+}
+
++ label {
+  left = 7%
+  top = 94%
+  width = 38%
+  align = "center"
+  font = "Google Sans Flex Regular 16"
+  color = "#b4b4b4"
+  text = "Up / Down  choose       Enter  start       E  edit"
+}

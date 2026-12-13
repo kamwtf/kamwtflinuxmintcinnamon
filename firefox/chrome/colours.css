@@ -1,0 +1,6 @@
+:root, :root:-moz-lwtheme {
+  --ds-surface: #111111 !important;
+  --ds-raised: #1c1c1c !important;
+  --ds-hover: #262626 !important;
+  --ds-accent: #e2e2e2 !important;
+}

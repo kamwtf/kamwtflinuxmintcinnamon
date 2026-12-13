@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Audio visualiser (cava) in the rice's colours. Opens its own terminal window when started
+# from the menu; runs in place when started from a terminal. Needs: sudo apt install cava
+set -euo pipefail
+command -v cava >/dev/null || { notify-send "Visualiser" "Install it first: sudo apt install cava" 2>/dev/null; echo "Install cava first: sudo apt install cava"; exit 1; }
+if [ ! -t 1 ]; then                                   # from the menu: open a terminal for it
+  exec gnome-terminal --title="Visualiser" --geometry=110x22 -- "$0"
+fi
+CONF="$HOME/.config/cava/config"; mkdir -p "$(dirname "$CONF")"
+read -r ACC MONO < <(python3 -c '
+import json, os
+try: c = json.load(open(os.path.expanduser("~/.cache/rice-colours/colours.json")))
+except Exception: c = {}
+print(c.get("accent", "#e2e2e2"), int(bool(c.get("mono", True))))')
+if [ "$MONO" = 1 ]; then G=("#3a3a3a" "#6a6a6a" "#a0a0a0" "#e2e2e2"); else G=("#2a2a2a" "#5a5a5a" "$ACC" "$ACC"); fi
+cat > "$CONF" <<CFG
+# written by ~/.local/bin/visualiser each time it starts (colours follow rice-colours)
+[general]
+framerate = 60
+autosens = 1
+bar_width = 2
+bar_spacing = 1
+lower_cutoff_freq = 40
+higher_cutoff_freq = 12000
+
+[input]
+method = pulse
+source = auto
+
+[output]
+method = noncurses
+channels = stereo
+mono_option = average
+
+[color]
+background = default
+gradient = 1
+gradient_count = 4
+gradient_color_1 = '${G[0]}'
+gradient_color_2 = '${G[1]}'
+gradient_color_3 = '${G[2]}'
+gradient_color_4 = '${G[3]}'
+
+[smoothing]
+monstercat = 1
+waves = 0
+noise_reduction = 77
+CFG
+printf '\033]0;Visualiser\007\033[?25l'                 # window title, hide the cursor
+trap 'printf "\033[?25h"' EXIT
+cava -p "$CONF"

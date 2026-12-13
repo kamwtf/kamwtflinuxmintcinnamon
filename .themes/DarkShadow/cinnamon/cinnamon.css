@@ -1,0 +1,163 @@
+/* DarkShadow for Cinnamon: Mint-Y-Dark-Grey underneath, DarkShadowShell's look on top.
+   One palette everywhere:
+     surface  #111111   (every menu, popup, dialog, OSD)
+     raised   #1c1c1c   (buttons, sliders, entries, event list)
+     hover    #262626   (hover / selected)
+     line     rgba(255,255,255,0.07)
+     text     #e2e2e2 */
+@import url("/usr/share/themes/Mint-Y-Dark-Grey/cinnamon/cinnamon.css");
+
+/* =========================== TOP BAR =========================== */
+.panel-top {
+  background-color: transparent;
+  box-shadow: none;
+  color: #e2e2e2; }
+.panel-top .applet-box { border-radius: 99px; padding: 0 7px; }
+.panel-top .applet-box:hover, .panel-top .applet-box:checked { background-color: rgba(255, 255, 255, 0.10); }
+.panel-top #panelLeft, .panel-top #panelRight { margin: 0 8px; }
+
+/* clock island */
+.panel-top #panelCenter {
+  background-color: #111111;
+  border-radius: 99px;
+  margin: 3px 0;
+  padding: 0 26px; }
+.panel-top #panelCenter .applet-box:hover,
+.panel-top #panelCenter .applet-box:checked { background-color: transparent; }
+.panel-top #panelCenter .applet-label { font-weight: bold; font-size: 10.5pt; color: #f2f2f2; }
+
+/* workspace dots, active one is a pill */
+.workspace-button {
+  background-color: transparent; border: none; box-shadow: none;
+  padding: 0 3px; width: 16px; }
+.workspace-button StLabel {
+  color: transparent; font-size: 1px;
+  background-color: rgba(255, 255, 255, 0.30);
+  border-radius: 99px; width: 8px; height: 8px; }
+.workspace-button:hover { background-color: transparent; }
+.workspace-button:hover StLabel { background-color: rgba(255, 255, 255, 0.55); }
+.workspace-button:outlined { width: 30px; background-color: transparent; border: none; }
+.workspace-button:outlined StLabel { background-color: #e2e2e2; width: 22px; }
+/* workspaces that have windows: brighter dot, never a grey box */
+.workspace-button:shaded, .workspace-button:outlined:hover { background-color: transparent; border: none; }
+.workspace-button:shaded StLabel { background-color: rgba(255, 255, 255, 0.50); }
+.panel-top .workspace-switcher { padding: 0 2px; background-color: transparent; }
+
+/* =========================== DOCK =========================== */
+/* Cinnamon sizes dock icons to the full panel height, so the pill fills the panel
+   height (no vertical margin) and sits on the bottom edge: icons stay centred. */
+.panel-bottom { background-color: transparent; box-shadow: none; }
+.panel-bottom #panelCenter {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0 10px; }
+
+.grouped-window-list-item-box,
+.grouped-window-list-item-box.bottom {
+  background-color: transparent;
+  border-radius: 12px 12px 0 0;
+  padding: 0 7px;
+  margin: 0 1px;
+  border-bottom-width: 2px;
+  border-color: transparent; }
+.grouped-window-list-item-box:hover,
+.grouped-window-list-item-box:focus { background-color: rgba(255, 255, 255, 0.08); }
+/* running app = small light line under the icon (like the rice's dot) */
+.grouped-window-list-item-box:active,
+.grouped-window-list-item-box:checked,
+.grouped-window-list-item-box.active {
+  background-color: transparent;
+  border-color: rgba(255, 255, 255, 0.55); }
+.grouped-window-list-item-box .progress { background-color: rgba(255, 255, 255, 0.25); }
+.grouped-window-list-thumbnail-menu {
+  background-color: #111111; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 16px; }
+.grouped-window-list-badge { background-color: #e2e2e2; }
+.grouped-window-list-number-label, .grouped-window-list-notifications-badge-label { color: #111111; }
+.window-list-preview { background-color: #111111; border-radius: 14px; }
+
+.applet-label { color: #e2e2e2; }
+
+/* =========================== MENUS & POPUPS (all #111) =========================== */
+.menu, .popup-menu, .popup-combo-menu, #notification, .dialog, .resize-popup,
+.candidate-popup-boxpointer, .vkeyboard-subkeys {
+  background-color: #111111;
+  color: #e2e2e2;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 18px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.6); }
+.menu-top, .menu-bottom, .menu-left, .menu-right { border-radius: 18px; }
+.popup-sub-menu { background-color: #111111; border-radius: 12px; box-shadow: none; }
+.popup-separator-menu-item { background-color: rgba(255, 255, 255, 0.07); height: 1px; }
+
+.popup-menu-item { border-radius: 10px; }
+.popup-menu-item:active, .popup-menu-item:highlighted,
+.menu-application-button-selected, .menu-category-button-selected, .menu-category-button:hover,
+.appmenu-application-button-selected, .appmenu-category-button-selected {
+  background-color: #262626; color: #ffffff; border-radius: 10px; }
+.menu-favorites-box { background-color: transparent; }
+
+/* app menu: one colour all the way across */
+.appmenu-sidebar {
+  background-color: transparent;
+  border-right-width: 1px;
+  border-color: rgba(255, 255, 255, 0.07);
+  border-radius: 18px 0 0 18px; }
+.menu-top .appmenu-sidebar { border-radius: 0 0 0 18px; }
+.appmenu-sidebar-button { border-radius: 10px; }
+.appmenu-sidebar-button:hover { background-color: #262626; }
+.appmenu-sidebar-user-box .user-icon { border: 2px solid rgba(255, 255, 255, 0.12); }
+
+/* search fields */
+#menu-search-entry, #appmenu-search-entry, .run-dialog-entry, .prompt-dialog-password-entry {
+  background-color: #1c1c1c; color: #e2e2e2;
+  border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 99px; padding: 7px 14px; }
+#menu-search-entry:focus, #appmenu-search-entry:focus, .run-dialog-entry:focus,
+.prompt-dialog-password-entry:focus {
+  background-color: #1c1c1c; border: 1px solid rgba(255, 255, 255, 0.18); }
+
+/* buttons, sliders, scrollbars inside popups */
+.sound-button, .notification-button, .notification-icon-button, .dialog .dialog-button,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device, .polkit-dialog-user-combo {
+  background-color: #1c1c1c; border: none; border-radius: 99px; }
+.sound-button:hover, .notification-button:hover, .notification-icon-button:hover,
+.sound-button:focus, .notification-button:focus, .dialog .dialog-button:hover,
+.dialog .dialog-button:focus { background-color: #262626; }
+.popup-slider-menu-item, .slider { -slider-background-color: #262626; -slider-active-background-color: #e2e2e2; -slider-border-width: 0; }
+StScrollBar StButton#vhandle, StScrollBar StButton#hhandle { background-color: #2c2c2c; border-radius: 99px; }
+
+/* calendar */
+.calendar { border-radius: 16px; }
+.calendar-events-main-box { background-color: #1c1c1c; border-radius: 14px; }
+.calendar-today { background-color: #e2e2e2; color: #111111; border-radius: 99px; }
+
+/* alt-tab, OSDs, notifications, tooltips */
+.switcher-list { background-color: rgba(17, 17, 17, 0.96); border-radius: 20px; border: 1px solid rgba(255, 255, 255, 0.07); }
+.switcher-list .item-box:selected { background-color: #262626; border-radius: 14px; }
+.osd-window, .info-osd, .workspace-switch-osd, .media-keys-osd {
+  background-color: rgba(17, 17, 17, 0.96); border-radius: 22px; border: 1px solid rgba(255, 255, 255, 0.07); }
+.media-keys-osd .level { background-color: #262626; -barlevel-background-color: #262626; -barlevel-active-background-color: #e2e2e2; }
+.notification { background-color: #111111; border-radius: 18px; border: 1px solid rgba(255, 255, 255, 0.07); }
+.tooltip { background-color: #111111; color: #e2e2e2; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.07); }
+
+/* misc leftovers from the base theme */
+.applet-box:hover, .applet-box:checked { background-color: rgba(255, 255, 255, 0.10); }
+.applet-separator-line, .applet-separator-line-vertical { background-color: rgba(255, 255, 255, 0.10); }
+.desklet-with-borders, .desklet-with-borders-and-header, .photoframe-box { background-color: #111111; border-radius: 16px; }
+.workspace-graph .workspace { background-color: #111111; }
+#LookingGlassDialog { background-color: #111111; }
+
+/* top-bar launcher (Now Playing note): same round hover as the other icons */
+.panel-launchers { padding: 0; spacing: 0; }
+.panel-launchers .launcher { background-color: transparent; background-image: none; border: none; box-shadow: none; border-radius: 99px; padding: 0 7px; }
+.panel-launchers .launcher:hover { background-color: rgba(255, 255, 255, 0.10); }
+
+/* ===== rice-colours: accent from the wallpaper (mono) ===== */
+.workspace-button:outlined StLabel { background-color: #e2e2e2; }
+.calendar-today { background-color: #e2e2e2; color: #111111; }
+.popup-slider-menu-item, .slider { -slider-active-background-color: #e2e2e2; }
+.media-keys-osd .level { -barlevel-active-background-color: #e2e2e2; }
+.grouped-window-list-item-box:active, .grouped-window-list-item-box:checked,
+.grouped-window-list-item-box.active { border-color: rgba(255, 255, 255, 0.55); }
+#menu-search-entry:focus, #appmenu-search-entry:focus, .run-dialog-entry:focus,
+.prompt-dialog-password-entry:focus { border: 1px solid #e2e2e2; }
