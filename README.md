@@ -1,21 +1,23 @@
-# DarkShadow — Linux Mint Cinnamon rice
+# DarkShadow
 
-Near-black glass shell, mono icons, accent colour pulled from the wallpaper, and an Apple Music–style Now Playing popup that controls your phone over KDE Connect. Still stock Cinnamon underneath, so the animations stay.
+My Linux Mint Cinnamon rice. Near-black glass shell, mono icons, an accent colour pulled from the wallpaper, and an Apple Music style Now Playing popup that controls my phone over KDE Connect. It's still stock Cinnamon underneath, so the animations stay.
+
+![desktop](screenshots/desktop.webp)
 
 ## Details
 
 | | |
 |---|---|
-| **Distro** | Linux Mint (Cinnamon, X11) |
-| **Shell theme** | DarkShadow (custom, `.themes/DarkShadow`) |
-| **GTK theme** | WhiteSur-Dark-solid |
-| **Icons** | GlassMint-Mono with Mint-Y-Grey folders |
-| **Cursor** | Bibata-Modern-Classic |
-| **Fonts** | Google Sans Flex (UI), JetBrains Mono (terminal) |
-| **Launcher** | rofi |
-| **Visualiser** | cava |
-| **Browser** | Firefox with a custom userChrome |
-| **Login / boot** | slick-greeter config + a custom GRUB theme |
+| Distro | Linux Mint (Cinnamon, X11) |
+| Shell theme | DarkShadow (custom, `.themes/DarkShadow`) |
+| GTK theme | WhiteSur-Dark-solid |
+| Icons | GlassMint-Mono with Mint-Y-Grey folders |
+| Cursor | Bibata-Modern-Classic |
+| Fonts | Google Sans Flex (UI), JetBrains Mono (terminal) |
+| Launcher | rofi |
+| Visualiser | cava |
+| Browser | Firefox with a custom userChrome |
+| Login / boot | slick-greeter config + a custom GRUB theme |
 
 ## What's in here
 
@@ -41,7 +43,7 @@ rice-cinnamon.sh             applies the panel layout, applets and theme setting
 
 ## Now Playing
 
-- Cover runs edge to edge and fades into a blurred copy of itself; three looks (glass / artwork / clear, press **T**).
+- The cover runs edge to edge and fades into a blurred copy of itself. Press T to switch between glass, artwork and clear.
 - Works with any MPRIS player on the PC, or your phone through KDE Connect: seeking, prev/next, phone volume.
 - Cover lookup: the song's embedded art on the phone → album folder image → KDE Connect → iTunes → Deezer → YouTube (exact title + artist match only).
 - About 85 MB while open, nothing when closed. Image work runs in a short-lived helper.
